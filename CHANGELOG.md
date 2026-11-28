@@ -18,6 +18,44 @@ Hardening for the scoped OpenCode-free WARP egress after concurrency and failure
 
 - v0.92.5 npm and GHCR promotion completed after npm's staged-publish window elapsed; the failed `publish-npm` job was rerun idempotently. This patch supersedes 0.92.5 with the stress fixes.
 
+## PCC fork candidate: 0.92.6-writing.1
+
+### Source and compatibility
+- Merge upstream `origin/main` at `b6e40533` into the PCC branch, source commit
+  `5c5daf70`. This includes the 0.92 release train, provider model preview/import
+  and bulk removal, OpenCode image inlining, scoped free-lane WARP rotation and
+  cooldown/readiness hardening, CodeBuddy token validation, and owner-only MITM
+  root CA private-key permissions. Upstream entries retain the detailed scope.
+- Retain independent Plain English, STE, Action First, Caveman and Ponytail
+  controls, runtime dependency patches, OIDC behavior, and the 32 MiB limit.
+  Adapt the new Headroom fixture to disable PCC writing defaults explicitly.
+
+### Verified candidate checks
+- Frozen installation, production build, and standalone cold-start validation
+  pass. Focused writing/Headroom: 109 passed in seven suites. HTTP/2: two passed.
+- Full macOS suite: 5,623 passed, nine failed, 123 skipped, one todo. Baseline:
+  5,142 passed, ten failed, 121 skipped, one todo. Eight final failures match
+  baseline names; the added CLI process-name failure also reproduces on pristine
+  upstream (26 passed, one failed). The full suite is not green.
+- Linux amd64 and arm64 containers pass version 0.92.6, health, readiness, login,
+  authenticated model discovery, SQLite integrity, persisted-setting and ID-set
+  comparisons. Both preserve 12 keys, nine connections, zero nodes and ten combos,
+  return 36 models for the checked key, accept exactly 32 MiB through to
+  authentication, reject 32 MiB plus one byte, and serve all 16 login assets.
+- Node 22.23.4, npm/npx 12.2.1, and rebuilt Tailscale 1.102.4/Go 1.26.10 were
+  checked. Live inference, live WARP behavior and full human OIDC login were not
+  exercised in this PCC validation.
+
+### Publication and deployment status
+- Tested OCI index with provenance/SBOM:
+  `sha256:aab6880edbfd9197ea43b52954645761c88eedc108bc6b29aa21eaff72aa19b0`.
+- Staging push failed with `Repository storage quota exceeded`; the version
+  manifest remains absent. Candidate security scans and promotion are pending.
+  Production remains on `0.91.90-writing.2`.
+- Online SQLite and full-volume backups were uploaded to R2 and compared by
+  download: two matching files, zero differences. See `FORK-MAINTENANCE.md` for
+  artifact location, rollback baseline, backup hashes and the remaining gate.
+
 # v0.92.5 (2026-11-28)
 
 Scoped WARP egress for the OpenCode free lane, plus the all-benched rotation wait fix found by black-box testing.
