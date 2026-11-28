@@ -9,6 +9,62 @@ The original implementation commits are `9f689cc` (writing plugins and npm lockf
 `302a6c3` (Docker runtime security updates). It does not describe features on
 the fork's default branch until these commits are merged there.
 
+## Upstream synchronization candidate, 2026-11-28
+
+Source merge `5c5daf70` imports `origin/main` at `b6e40533` (0.92.6).
+The candidate image is `0.92.6-writing.1`, with OCI index:
+`sha256:aab6880edbfd9197ea43b52954645761c88eedc108bc6b29aa21eaff72aa19b0`.
+
+The merge retains the PCC writing controls, patched runtime dependencies, OIDC
+behavior, and 32 MiB deployment limit. The only merge conflict was a historical
+audit document changed only by whitespace in PCC and deleted upstream. Upstream's
+deletion was retained. A new Headroom fixture explicitly disables the three PCC
+writing defaults so its compressed-message assertion remains isolated. One extra
+blank line at EOF was removed for the whitespace check.
+
+Verification:
+- macOS baseline: 5,142 passed, ten failed, 121 skipped, one todo. Final:
+  5,623 passed, nine failed, 123 skipped, one todo. Eight final failures match
+  baseline names. The additional CLI process-name assertion also fails on a
+  pristine `origin/main` worktree with the same dependencies (26 passed, one
+  failed). Full suite remains non-green. All 109 focused writing/Headroom tests
+  and both HTTP/2 tests passed.
+- Frozen pnpm installation, production build, and the standalone cold-start
+  verifier passed. The verifier reported 110 normalized symlinks, 21 required
+  files, and `coldStart:true`.
+- Linux arm64 and amd64 images built with provenance and SBOM attestations.
+  Isolated containers using the online production SQLite backup returned
+  version 0.92.6, health/readiness 200, login 200, dashboard redirect 307,
+  authenticated discovery 200 with 36 models, and unauthenticated discovery 401.
+  SQLite integrity is `ok`; all persisted setting hashes and ID sets match
+  baseline: 12 API keys, nine provider connections, zero nodes, ten combos.
+- On both platforms, exactly 33,554,432 bytes reaches authentication (401),
+  33,554,433 bytes returns 413, and all 16 login JS/CSS assets return 200.
+  Node 22.23.4, npm/npx 12.2.1, and Tailscale 1.102.4 built with Go 1.26.10
+  were checked. Full human OIDC sign-in and live inference were not exercised.
+
+Publication is blocked. Docker push returned exactly
+`error from registry: Repository storage quota exceeded`. The staging quota is
+2,147,483,648 bytes; reported usage after the partial upload is 2,141,652,064
+bytes. AK lists no artifact for this version and normal registry inspection
+returns `not found`. No candidate scan or promotion is established. Production
+still uses `0.91.90-writing.2`; its Compose file and data volume are unchanged.
+
+The tested OCI archive is retained locally at
+`/Users/joseybv/.local/share/vansrouter/releases/0.92.6-writing.1/image.oci.tar`.
+Other local evidence is under `/tmp/vansrouter-20261128/`. Resume with this exact
+artifact after staging capacity is available; verify scans and promotion before
+activating the proposed digest pin.
+
+Before activation, a verified online SQLite backup and full volume snapshot
+were uploaded to `r2:pcc-9router/backups/pcc-soho-srv0/` as
+`predeploy-0.92.6-writing.1-20261128.sqlite.gz` and
+`9router_9router-data-20261128.tar.gz`. Downloaded rclone checks returned zero
+differences and two matching files. SQLite backup SHA-256:
+`a43c78bab8076bd0b6b08f5adb295bbeaac6d425471167ee89abd0ebf56c2dc5`.
+Remote backups, baseline, and prior Compose file remain in
+`/home/pcc/builds/vansrouter-0.92.6-writing.1-20261128/`.
+
 ## Payload follow-up, 2026-11-02
 
 A later request reached 21,067,575 bytes, 96,055 bytes above the verified
