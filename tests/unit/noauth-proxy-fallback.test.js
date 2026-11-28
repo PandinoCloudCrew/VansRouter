@@ -21,8 +21,13 @@ vi.mock("@/lib/network/connectionProxy", () => ({
   pickProxyPoolId: mocks.pickProxyPoolId,
   getProxyHash: () => "direct",
 }));
+vi.mock("open-sse/services/proxyPoolFitness.js", () => ({
+  loadPoolFitness: vi.fn(async () => {}),
+  isPoolFit: vi.fn(() => true),
+  earliestPoolUnfitUntil: vi.fn(() => null),
+}));
 vi.mock("@/shared/constants/providers.js", () => ({
-  FREE_PROVIDERS: { opencode: { id: "opencode", noAuth: true } },
+  FREE_PROVIDERS: { opencode: { id: "opencode", noAuth: true }, "mimo-free": { id: "mimo-free", noAuth: true } },
   resolveProviderId: (provider) => provider,
   FREE_TIER_PROVIDERS: {},
   OAUTH_PROVIDERS: {},
@@ -56,9 +61,37 @@ beforeEach(() => {
 });
 
 describe("no-auth provider proxy fallback", () => {
-  it("returns only the chosen pool as retryable for rotation", async () => {
+  it("returns every eligible pool so a retry can rotate", async () => {
     const result = await getProviderCredentials("opencode", null, "deepseek-v4.1-flash-free");
-    expect(result.providerSpecificData.proxyPoolIds).toEqual(["pool-a"]);
+    expect(result.providerSpecificData.proxyPoolIds).toEqual(["pool-a", "pool-b"]);
+    expect(result.providerSpecificData.proxyPoolId).toBe("pool-a");
+  });
+
+  it("routes OpenCode free through the local WARP egress instead of a pool", async () => {
+    mocks.getSettings.mockResolvedValue({
+      providerStrategies: { opencode: { rotateStrategy: "warp", proxyPoolId: "pool-a" } },
+    });
+    const result = await getProviderCredentials("opencode", null, "deepseek-v4.1-flash-free");
+    expect(result).toMatchObject({ id: "warp:local", connectionId: "warp:local" });
+    expect(result.providerSpecificData).toMatchObject({
+      connectionProxyEnabled: true,
+      connectionProxyUrl: "http://127.0.0.1:9091",
+      strictProxy: true,
+      proxyRotationStrategy: "warp",
+      proxyPoolIds: [],
+      proxyPoolId: null,
+    });
+    expect(mocks.pickProxyPoolId).not.toHaveBeenCalled();
+  });
+
+  it("does not apply WARP to other free providers", async () => {
+    mocks.getSettings.mockResolvedValue({
+      providerStrategies: { "mimo-free": { rotateStrategy: "warp" } },
+    });
+    const result = await getProviderCredentials("mimo-free", null, "mimo-v2.6-flash-free");
+    expect(result.id).toBe("proxy:pool-a");
+    expect(result.providerSpecificData.proxyRotationStrategy).toBe("warp");
+    expect(result.providerSpecificData.connectionProxyUrl).toBe("http://pool-a");
   });
 
   it("does not choose an excluded proxy pool", async () => {
@@ -79,15 +112,23 @@ describe("no-auth provider proxy fallback", () => {
       new Set(["proxy:pool-a", "proxy:pool-b"]),
       "deepseek-v4.1-flash-free",
     );
-    expect(credentials).toBeNull();
+    expect(credentials).toMatchObject({ allRateLimited: true });
+    expect(credentials.retryAfter).toBeTruthy();
   });
 
-  it("does not rotate away from an explicitly configured single pool", async () => {
+  it("returns a wait response when every configured pool is benched", async () => {
+    mocks.pickProxyPoolId.mockReturnValue(null);
+    const credentials = await getProviderCredentials("opencode", null, "deepseek-v4.1-flash-free");
+    expect(credentials).toMatchObject({ allRateLimited: true, lastError: expect.stringContaining("cooling") });
+    expect(credentials.retryAfter).toBeTruthy();
+  });
+
+  it("returns a wait response for an explicitly configured single pool", async () => {
     mocks.getSettings.mockResolvedValue({
       providerStrategies: { opencode: { proxyPoolId: "pool-a", rotateStrategy: "none" } },
     });
     const credentials = await getProviderCredentials("opencode", new Set(["proxy:pool-a"]), "deepseek-v4.1-flash-free");
-    expect(credentials).toBeNull();
+    expect(credentials).toMatchObject({ allRateLimited: true });
   });
 
   it("allows retry for a proxy-backed no-auth connection without database account rows", async () => {

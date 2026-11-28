@@ -1,3 +1,157 @@
+# v0.92.6 (2026-11-28)
+
+Hardening for the scoped OpenCode-free WARP egress after concurrency and failure stress testing.
+
+## Reliability
+
+- WARP cooldown now verifies the container is still running (`docker inspect -f {{.State.Running}}`): a deleted container is recreated immediately instead of being masked by the cached address for the rest of the cooldown.
+- Rotation interval raised from 15 s to 60 s and the readiness budget from 20 s to 45 s. Repeated recreations hit Cloudflare registration throttling; the old budget reported `rotation failed` at 20 s while the tunnel became ready at ~24 s. Rotations remain serialized, so concurrent refusals share one recreation.
+- OpenCode Go and all other providers remain unchanged: account fallback only, no WARP, no rotation headers.
+
+## Tests
+
+- `tests/unit/warp-egress.test.js` now covers four cases: normal recreation, cooldown reuse, dead-container recreation (liveness override), and one shared recreation for concurrent refusals.
+- `pnpm test`: **5598 passed**, 123 skipped, 1 todo. The 4 `codex-stt-*` failures reproduce on the unmodified tree (pre-existing); no new failures.
+- Live stress on the running gateway: after killing the container, a request recreated it in 7.5 s; killing it again and firing 6 concurrent `stream:true` requests produced exactly one recreation, all fail-closed 503s (`Retry-After` 2 or 60) and no `rotation failed`; 3 concurrent OpenCode Go requests returned 200; `/api/health` ok, `/api/ready` 200, PM2 restarts unchanged.
+
+## Release Infrastructure
+
+- v0.92.5 npm and GHCR promotion completed after npm's staged-publish window elapsed; the failed `publish-npm` job was rerun idempotently. This patch supersedes 0.92.5 with the stress fixes.
+
+# v0.92.5 (2026-11-28)
+
+Scoped WARP egress for the OpenCode free lane, plus the all-benched rotation wait fix found by black-box testing.
+
+## Features
+
+- **OpenCode Free — Reconnect / WARP mode.** `providerStrategies.opencode.rotateStrategy = "warp"` routes only the free OpenCode lane through a loopback WARP container (`open-sse/services/warpEgress.js`, HTTP/SOCKS on `127.0.0.1:9091`) instead of a remote proxy pool. The host route and every other provider keep their existing egress. The strategy is exposed as "Reconnect / WARP (new address)" in `NoAuthProxyCard`, only for `opencode`.
+- On an egress refusal (403/429/5xx/network) the container is recreated for a new WARP registration and the request returns the existing 503 `rotation_in_progress` + `Retry-After`; direct replay stays disabled (`strictProxy: true`). Rotations are serialized and rate-limited to one per 15 s; concurrent refusals share the in-flight recreation.
+- OpenCode Go and every other provider are untouched: no WARP, no pool bench, normal account fallback.
+
+## Reliability
+
+- Fixed the all-pools-benched wait: it now reports the real earliest bench expiry (24 h for `ip-limit`) instead of a fixed 30 s, and omits the misleading `pool>same-pool` `x-vansroute-rotation` header (`toPoolId` is null). The same fix covers a static pool whose eligible list is empty.
+- `proxyRotationStrategy` now reaches `chatCore` proxy options, so connection metadata selects the `warp` mode.
+
+## Tests
+
+- New `tests/unit/warp-egress.test.js` (recreate, cooldown, concurrent lock) and `tests/unit/opencode-warp-rotation.test.js` (warp wait response, cooldown, all-benched header/wait regressions); auth scoping tests in `tests/unit/noauth-proxy-fallback.test.js`.
+- `pnpm test`: **5597 passed**, 123 skipped, 1 todo. The 4 `codex-stt-*` failures reproduce on the unmodified tree (pre-existing); no new failures.
+- Live black-box on the release candidate: `warp` request → 503 `rotation_in_progress` (`warp:local>warp:local`, `Retry-After: 2`) with a recreated container; immediate retry → cooldown wait 15 s without recreation; `ocg/*` → 200 on its account; static benched pool → 503 with `Retry-After: 86400` and no rotation header.
+- Production build/deploy: atomic deploy activated and `/api/ready` returned 200.
+
+## Limitations
+
+- WARP egress was verified (`warp=on`, loopback-only listener) but OpenCode currently answers `429 FreeUsageLimitError` for every tested WARP address, as well as the host and relay egress. A successful free-lane 200 through WARP was not observed; the mode fails closed with the wait response until an address is accepted.
+
+# v0.92.4 (2026-11-23)
+
+Release train for the 0.92 line: the upstream v0.5.116/v0.5.119 sync, OpenCode free-lane egress rotation, the issue-port batch, and the follow-up audit. Production was already running 0.92.3; this version is the CI/CD release candidate.
+
+## Features & Sync
+
+- Upstream v0.5.116/v0.5.119 sync (55 of 69 commits): synthetic.new, SenseNova international, CommandCode live catalog, ClinePass quota, `thinking_levels`, Smart Router, Add All Active Models, proxy-pool filtering, Claude/Codex/model updates (details in 0.92.0).
+- Proxy pools can import active HTTP/SOCKS5 entries from FreeProxyDB and VPSLab with protocol/count/filter validation and duplicate detection (`#157`).
+- Standard provider pages can preview and select models before import (`#168`) and remove user-added models in bulk (`#169`); compatible pages keep per-model delete.
+- OpenCode Go/free requests inline remote images as base64, normalize bare base64, and replace images that cannot be inlined with a placeholder instead of failing the whole request.
+
+## Reliability & Compatibility
+
+- Free OpenCode lane rotates egress on 403/429/5xx/network: benches the pool, returns 503 `rotation_in_progress` + `Retry-After`, never replays direct, fails closed on proxy failure, keeps 24h hard-ban / 60s transient TTL, returns 503 when every pool is benched, and lets combos pass the wait response through.
+- OpenCode Go stays account-scoped: no pool rotation or benching; normal account fallback/retry; the inline-image quirk remains.
+- CodeBuddy manually added access tokens are validated against the billing endpoint, so a valid token no longer reports "Provider test not supported" (`#161`).
+- Antigravity MITM enforces the Gemini `items` predicate (`#163`) and preserves schema parameters whose names collide with blocked keywords (`format`, `title`, `default`).
+- Database startup runs `PRAGMA quick_check` and fails closed on corruption instead of silently starting with an empty connection list; pre-migration backups remain (`#118`).
+- Additional issue fixes: OpenCode session-id contract and UA floor (`#162`, `#164`), OpenCode catalog URL (`#166`), Cursor/Codex port (`#176`), API-key default-model crash (`#188`), Basic Chat answer (`#202`), compatible-provider import failure surfacing, and proxy-source prototype-key rejection.
+
+## Validation
+
+- Full suite: **5582 passed**, 123 skipped, 1 todo (`pnpm test`); the MiMo live repro is opt-in with `RUN_REAL=1` so required CI does not depend on a third-party free endpoint.
+- `pnpm run test:server`: pass; `lint:undef` and `lint-reacthooks`: clean; production `pnpm build`: pass.
+- Live smoke on 0.92.3: OpenCode Go inline image 200, Go text 200, free lane 503 `rotation_in_progress` with `Retry-After`.
+- Release workflow was not run at authoring time because GitHub Actions is disabled for the repository; local gates above are the available evidence. Publish only after Actions is restored and the release PR check is green.
+
+# v0.92.3 (2026-11-23)
+
+## Changed
+
+- Egress rotation is scoped to the **free `opencode` lane** again. OpenCode Go is account-based: 403/429/5xx keep the normal account fallback and retry policy, and never bench proxy pools or return `rotation_in_progress`. The inline-image quirk remains for Go.
+- The free lane keeps the 503 wait response, no direct replay on 403, fail-closed proxy behavior, disabled same-egress 5xx retries, and the 24h/60s bench TTL.
+
+# v0.92.2 (2026-11-23)
+
+## Fixed
+
+- **OpenCode Go** now uses the same egress-rotation policy as the free lane: 403/429/5xx/network failures bench the pool and return the 503 `rotation_in_progress` wait response. A separate executor previously bypassed rotation entirely.
+- Removed the FreeTierError direct replay and the non-strict proxy fallback for OpenCode: a 403 or dead proxy can no longer leak the server IP, and same-egress 5xx retries are disabled.
+- All-benched OpenCode pools now return 503 + `Retry-After` instead of a 404; the parsed rotation path keeps the 24h hard-ban / 60s transient TTL instead of falling back to the 5-minute default.
+- Combos pass a member's rotation 503 through instead of burning the next member's pool.
+- MITM schema scrubbing keeps parameters whose names collide with blocked keywords (`format`, `title`, `default`) and still removes the real keyword from the child schema.
+- Model import surfaces compatible-provider write failures; bulk removal is limited to standard provider pages, shows its confirm label/loading, and selection is scoped per provider.
+- Public proxy import rejects prototype keys as unknown sources; dead modal/export code removed and the proxy-pools page extracted to 999 lines.
+
+# v0.92.1 (2026-11-23)
+
+## Added
+
+- **Proxy pools** can import active HTTP/SOCKS5 entries from FreeProxyDB and VPSLab, validated per source and deduped against existing pools (`#157`).
+- Standard provider pages can **preview and select models before import** and **remove user-added models in bulk** with Select all / Remove (N) / Clear (`#168`, `#169`).
+
+## Fixed
+
+- **CodeBuddy** manually added access tokens are validated against the billing endpoint, so a valid token no longer reports "Provider test not supported" (`#161`).
+- **Antigravity passthrough** enforces the Gemini `items` predicate only on array nodes, removing the `400 INVALID_ARGUMENT` for tool schemas that carried `items` on a non-array node (`#163`).
+
+# v0.92.0 (2026-11-22)
+
+Syncs the fork with upstream `decolua/9router` v0.5.116 and v0.5.119, plus the
+carry-over ports that had usable prerequisites. 55 of 69 upstream commits were
+applied; 9 code commits remain skipped for missing subsystems (ledger:
+`.audit/sync-execution-0.92.0.md`).
+
+## Added
+
+- **synthetic.new** provider with `/v2/quotas` key validation and usage (`ebe398a9`, `402230ed`).
+- **SenseNova international** (`token.sensenova.ai`) as a separate provider; reasoning aliases are lifted on passthrough streams (`14b27dc7`).
+- **CommandCode live catalog** shared resolver, `/v1/models` resolver and provider model route (`fa73c938`).
+- **ClinePass quota tracker** on the usage-limits dashboard (`5f925cf9`).
+- **`thinking_levels`** on `/v1/models` and OpenCode effort variants (`7abc190d`).
+- **Smart Router (System One)** combo strategy with strict/smart/per-turn policies and session stickiness (`f3f86fdd`).
+- **Add All Active Models** resolves no-auth providers, aliases, custom and live catalogs (`69d51c0c`).
+- **Proxy pool filter** (all/enabled/disabled) and shift-range selection scoped to visible rows (`12256f72`).
+- Claude **Fable 5.2** / **Haiku 5.5**, Codex CLI `0.167.1`, GPT Image 2.6, xiaomi-tokenplan catalog (`8aef7480`, `10b0afa4`, `aaf9b65f`, `60a1b365`, `5e54377b`).
+
+## Fixed
+
+- **Dead keep-alive sockets**: capped keep-alive TTL, shared direct dispatcher and one-shot fresh-socket replay; executors force a fresh socket after 502/connect timeout (`963787f7`, `736be957`).
+- **OpenCode Go** now targets `/inference/go/{openai,anthropic}/v1` instead of the retired `/zen/go/v1` (`7ef6df56`); free-lane overload 429s retry with backoff (`989b1eec`).
+- **Kiro** never splices an unserved region into a service hostname (`333d249d`).
+- **CodeBuddy Intl** keeps client system prompts and neutralizes broader CLI identity markers (`3ca04639`).
+- **Headroom** preserves native Claude PDFs/tool history, CommandCode requests, and Gemini/Responses tool outputs (`792f4719`, `a440ef43`, `86adae35`).
+- **DeepSeek thinking budget** passthrough on OpenAI-compatible nodes (`626a0684`); DashScope keeps Claude cache markers (`a61b5a6f`).
+- **Codex image** OAuth generation, tool failures, 2.6 models and native edits (`783c9325`, `a6d3cdbf`, `896ef10c`, `85c91c4e`, `5bb041ed`).
+- Claude CLI fingerprint resolves the published version (floor `2.1.322`) so new models are not rejected as `claude_code_version_too_old` (`43bc940e`, `f4f5f183`).
+- Quota tracker catches Claude resets between auto-ping ticks (`ce1e0c3c`); fal keys validate through the model catalog (`0cf07ccf`); STT multipart uses undici `FormData` (`ec165e1c`).
+- Provider list counts every declared auth mode and every enabled account (`512a7103`).
+
+- OpenCode Go/free requests inline every image before dispatch (remote URL fetched to base64, bare base64 normalized to a data URL); the gateway rejects non-inline media with `unsupported_media`. Images that cannot be inlined (fetch failure, local path, non-image payload) are replaced with a text placeholder so a text turn in a session with old attachments no longer fails.
+- OpenCode free-tier refusals (abusive-traffic 403 / free-usage 429 / 5xx / network) bench the current egress pool and return a 503 `rotation_in_progress` with `Retry-After`; the next request picks another pool through the fitness store (24h hard ban, 60s transient), adapting opencode-hop. Pools are never skipped silently: if every pool is benched the request fails closed instead of leaving from the server IP.
+- Smart Router now obeys the per-key provider ACL, starts its deadline before credential waits, rejects missing/NaN confidence, and scopes sticky sessions per tenant.
+- Transport never replays a non-idempotent POST after a lost response; relay/antigravity honour fresh-socket retries and evicted proxy dispatchers are closed.
+- CodeBuddy rewrites only the CLI identity sentence, CommandCode reuses a stable session id and never caches an empty catalog, and provider/model stats no longer show contradictory connected/error badges.
+
+## Changed
+
+- `undici` stays on `^7.30.1`; `serverExternalPackages` keeps it external so dispatcher connect options survive bundling (`94f141dd`, `736be957`).
+- CLI launcher skips machine-wide process scans; tray reports handshake failures instead of claiming success (`9506a59c`, `8650b046`).
+
+## Skipped
+
+- Requires absent subsystems: `f0938ea7` (lazy runtime), `64a23dc2`/`d7bb71ce` (DeepSeek PoW), `a76c2afc` (wreq-js), `201e81fb` (MiniMax lease), `0760c302` (muse-web), `97b2c545` (deepseek-web/zstd).
+- Deliberate catalogue decision: `8a833631`/`f172c3c4` (Gemini 4 Argon; live probe returned 404).
+- Already fixed in fork: `9ae6e147` (single `[DONE]`).
+- Fork component differs: `850eb573` (custom model type modal).
+
 # v0.91.90 (2026-10-31)
 
 ## PCC fork image 0.91.90-writing.2 (2026-11-01)
