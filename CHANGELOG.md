@@ -17,10 +17,16 @@ Repairs the OAuth wiring for the providers shipped in #181 and fixes the correct
   start and isolated amd64/arm64 runtime checks passed. SQLite setting hashes
   and entity IDs match production; both platforms preserve the 32 MiB ceiling
   and serve all 16 login assets. Full human OIDC login was not tested.
-- Candidate publication succeeded. Image/Grype scans failed and the configured
-  CLI rescan request returned HTTP 403; no clean image-security result is
-  claimed. Production activation awaits promotion of this candidate. Detailed
-  digest, scan IDs, backup evidence and limitations: [FORK-MAINTENANCE.md](FORK-MAINTENANCE.md).
+- The operator promoted the exact verified digest and production now runs
+  0.92.8-writing.1. Public health/readiness/login return 200, version is 0.92.8,
+  OIDC navigation redirects to the configured SSO origin, and authenticated
+  discovery lists 38 models. Both GPT-6.2 models returned HTTP 200 and OK in
+  production. SQLite integrity, stored settings and entity IDs match the fresh
+  preactivation baseline. The original volume and 32 MiB ceiling are preserved.
+  Authenticated public requests at the ceiling reach validation; one extra byte
+  returns 413. Recovery backups passed R2 download verification. Full human
+  OIDC sign-in remains untested. Detailed digest and deployment evidence:
+  [FORK-MAINTENANCE.md](FORK-MAINTENANCE.md).
 
 ## Provider OAuth
 
