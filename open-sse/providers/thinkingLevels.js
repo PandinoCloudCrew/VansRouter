@@ -3,7 +3,7 @@
 import { getCapabilitiesForModel } from "./capabilities.js";
 import { matchPattern } from "./pricing.js";
 import { resolveKiroEffortPath } from "../config/kiroConstants.js";
-import { getProviderModels } from "../config/providerModels.js";
+import { getProviderModels, getDiscoveredModel } from "../config/providerModels.js";
 
 // Shared level sets (deduped) — verified against provider docs + wire in thinkingUnified.applyFormat.
 const L = {
@@ -107,6 +107,8 @@ const isOpenAICompatibleNode = (provider) => String(provider || "").startsWith("
 // Returns valid thinking levels for a model, or null when the model has no reasoning.
 export function getThinkingLevels(provider, model) {
   if (provider === "kiro" && resolveKiroEffortPath(model) === null) return null;
+  const discoveredLevels = getDiscoveredModel(provider, model)?.thinkingLevels;
+  if (discoveredLevels?.length) return discoveredLevels;
   const caps = getCapabilitiesForModel(provider, model);
   if (!caps.reasoning) return null;
   // A registry entry that pins `thinkingLevels` wins over the glob: the Codex

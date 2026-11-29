@@ -1,4 +1,5 @@
-import { getProviderModels } from "../config/providerModels.js";
+import { resolveOpenAIModels } from "../services/openaiModels.js";
+import { getProviderModels, getDiscoveredModel } from "../config/providerModels.js";
 import { BaseExecutor } from "./base.js";
 import { CODEX_DEFAULT_INSTRUCTIONS } from "../config/codexInstructions.js";
 import { PROVIDERS } from "../config/providers.js";
@@ -27,6 +28,8 @@ const CODEX_SSE_USER_OUTPUT_PATTERNS = [
 const CODEX_SSE_PEEK_BYTES = 256 * 1024;
 function isCodexResponsesLiteModel(model) {
   const baseId = String(model || "").replace(/\([^()]+\)\s*$/, "");
+  const discovered = getDiscoveredModel("codex", baseId);
+  if (typeof discovered?.responsesLite === "boolean") return discovered.responsesLite;
   return getProviderModels("cx").some((entry) => entry.id === baseId && entry.responsesLite === true);
 }
 
@@ -280,6 +283,10 @@ export class CodexExecutor extends BaseExecutor {
   }
 
   async execute(args) {
+    const upstreamId = getModelUpstreamId("cx", args.model);
+    if (!getDiscoveredModel("codex", upstreamId) && !getProviderModels("cx").some(model => model.id === upstreamId)) {
+      await resolveOpenAIModels("codex", args.credentials, { proxyOptions: args.proxyOptions, log: args.log });
+    }
     const imgCount = Array.isArray(args.body?.input) ? args.body.input.reduce((n, it) => n + (Array.isArray(it.content) ? it.content.filter(c => c.type === "image_url").length : 0), 0) : 0;
     const inputLen = Array.isArray(args.body?.input) ? args.body.input.length : 0;
     dbg("CODEX", `execute start | inputItems=${inputLen} | images=${imgCount} | sessionId=${this._currentSessionId || "pending"}`);

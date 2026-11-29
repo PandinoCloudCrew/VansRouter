@@ -178,3 +178,6 @@ export function capRetryAttemptsByAccountCount(retryConfig, accountCount) {
 export const SKIP_PATTERNS = [
   "Please write a 5-10 word title for the following conversation:"
 ];
+
+export const OPENAI_MODEL_DISCOVERY = { timeoutMs: 8000, ttlMs: 300000 };
+export const OPENAI_NON_CHAT_MODEL_RE = /embed|tts|speech|audio|voice|image|dall-e|whisper|transcrib|realtime|moderation|sora/i;

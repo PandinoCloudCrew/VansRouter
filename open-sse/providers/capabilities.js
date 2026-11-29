@@ -1,3 +1,4 @@
+import { getDiscoveredModel } from "../config/providerModels.js";
 // Model capabilities — what each model can read/do beyond plain text.
 //
 // Fallback order (first match wins), result merged over DEFAULT_CAPABILITIES:
@@ -1837,6 +1838,11 @@ function isCommandCodeTextOnly(model) {
 }
 
 export function getCapabilitiesForModel(provider, model) {
+  const caps = resolveCapabilitiesForModel(provider, model);
+  const live = getDiscoveredModel(provider === "cx" ? "codex" : provider, model)?.capabilities;
+  return live ? { ...caps, ...live } : caps;
+}
+function resolveCapabilitiesForModel(provider, model) {
   if (!model) return { ...DEFAULT_CAPABILITIES };
 
   // Canonical exact lookup strips vendor prefix: "anthropic/claude-opus-4.7" -> "claude-opus-4.7".

@@ -1,3 +1,4 @@
+import { resolveOpenAIModels } from "open-sse/services/openaiModels.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind } from "@/shared/constants/models";
@@ -59,7 +60,18 @@ const MODEL_TYPE_TO_KIND = {
   systemone: "systemone",
 };
 
+export async function resolveOpenAIConnectionModels(conn) {
+  const proxyOptions = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+  return resolveOpenAIModels(conn.provider, conn, {
+    proxyOptions,
+    onCredentialsRefreshed: refreshed => updateProviderCredentials(conn.id, {
+      ...refreshed, existingProviderSpecificData: conn.providerSpecificData || {},
+    }),
+  });
+}
 const LIVE_MODEL_RESOLVERS = {
+  codex: resolveOpenAIConnectionModels,
+  openai: resolveOpenAIConnectionModels,
   // CommandCode's catalog is public and account-independent; the connection only
   // has to exist and be active.
   commandcode: async () => {
@@ -618,7 +630,7 @@ async function buildConnectedProviderIds(providerId, conn, kindFilter, customMod
           .filter((id) => typeof id === "string" && id.trim() !== "");
         rawModelIds = Array.from(new Set([...rawModelIds, ...liveIds]));
         for (const m of live.models) {
-          if (m.id && m.capabilities) liveCapabilitiesById.set(m.id, m.capabilities);
+          if (m.id && m.capabilities) liveCapabilitiesById.set(m.id, { ...getCapabilitiesForModel(providerId, m.id), ...m.capabilities });
         }
         liveKind = live.kind || null;
         _liveModelsCache.set(`${providerId}:${conn.id}`, {
@@ -636,7 +648,7 @@ async function buildConnectedProviderIds(providerId, conn, kindFilter, customMod
           ...cachedLive.models.map((m) => m.id).filter((id) => typeof id === "string" && id.trim() !== ""),
         ]));
         for (const m of cachedLive.models) {
-          if (m.id && m.capabilities) liveCapabilitiesById.set(m.id, m.capabilities);
+          if (m.id && m.capabilities) liveCapabilitiesById.set(m.id, { ...getCapabilitiesForModel(providerId, m.id), ...m.capabilities });
         }
         liveKind = cachedLive.kind;
       }

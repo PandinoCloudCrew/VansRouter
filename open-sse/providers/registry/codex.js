@@ -37,6 +37,7 @@ export default {
     defaultMode: "auto",
   },
   transport: {
+    modelsUrl: `https://chatgpt.com/backend-api/codex/models?client_version=${CODEX_CLI_VERSION}`,
     baseUrl: "https://chatgpt.com/backend-api/codex/responses",
     format: "openai-responses",
     forceStream: true,

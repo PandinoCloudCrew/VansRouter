@@ -24,6 +24,7 @@ export default {
     defaultMode: "auto",
   },
   transport: {
+    modelsUrl: "https://api.openai.com/v1/models",
     baseUrl: "https://api.openai.com/v1/chat/completions",
     forceStream: true,
   },

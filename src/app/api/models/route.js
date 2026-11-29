@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import { getModelAliases, setModelAlias } from "@/models";
+import { getModelAliases, setModelAlias, getProviderConnections } from "@/models";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { AI_MODELS } from "@/shared/constants/config";
 import { AI_PROVIDERS, getProviderAlias } from "@/shared/constants/providers";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
-import { fetchModelsFetcherIds } from "@/sse/services/allowedModels.js";
+import { fetchModelsFetcherIds, buildModelsList } from "@/sse/services/allowedModels.js";
 
 // GET /api/models - Get models with aliases
 export async function GET() {
@@ -61,6 +61,24 @@ export async function GET() {
       }
     }
 
+    // Reuse the routed catalog so new OpenAI IDs reach aliases and ACL pickers.
+    const connections = await getProviderConnections();
+    const openaiAliases = new Set(["cx", "openai", ...connections
+      .filter(conn => conn.isActive !== false && ["codex", "openai"].includes(conn.provider))
+      .map(conn => conn.providerSpecificData?.prefix).filter(Boolean)]);
+    const routed = await buildModelsList(["llm"]);
+    for (const entry of routed) {
+      const slash = entry.id.indexOf("/");
+      const providerAlias = entry.id.slice(0, slash);
+      if (!openaiAliases.has(providerAlias)) continue;
+      const modelId = entry.id.slice(slash + 1);
+      const fullModel = entry.id;
+      if (models.some(model => model.fullModel === fullModel)) continue;
+      extra.push({ provider: providerAlias, model: modelId, name: modelId,
+        fullModel, routedModel: entry.id, alias: modelAliases[fullModel] || modelId,
+        caps: entry.capabilities || {}, thinkingLevels: entry.thinking_levels,
+      });
+    }
     return NextResponse.json({ models: [...models, ...extra] });
   } catch (error) {
     console.log("Error fetching models:", error);

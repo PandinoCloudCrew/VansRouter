@@ -175,3 +175,12 @@ export function getModelsByProviderId(providerId) {
 export function getModelStrip(alias, modelId) {
   return modelStrip(findModel(PROVIDER_MODELS[alias], modelId, alias));
 }
+
+// Wire metadata is provider-scoped; catalog availability stays connection-scoped.
+const discoveredModels = new Map();
+export function rememberDiscoveredModels(provider, models) {
+  for (const model of models) discoveredModels.set(provider + ":" + model.id, model);
+}
+export function getDiscoveredModel(provider, model) {
+  return discoveredModels.get(provider + ":" + String(model || "").replace(/\([^()]+\)\s*$/, ""));
+}

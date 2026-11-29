@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getProviderConnectionById } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { GEMINI_CONFIG } from "@/lib/oauth/constants/oauth";
-import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
+import { refreshGoogleToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveOllamaLocalHost, getStaticProviderModels } from "open-sse/config/providers.js";
 import { PROVIDERS, PROVIDER_MEDIA, PROVIDER_OAUTH } from "open-sse/providers/index.js";
 import { deriveValidateUrl } from "open-sse/providers/schema.js";
@@ -15,11 +15,10 @@ import { getKimchiUserAgent } from "open-sse/utils/kimchiUserAgent.js";
 import { ANTHROPIC_API_VERSION } from "open-sse/providers/shared.js";
 import { NOUS_MODELS_URL, normalizeNousModels } from "open-sse/services/nous.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
-import codexProvider from "open-sse/providers/registry/codex.js";
 import clineProvider from "open-sse/providers/registry/cline.js";
 import cursorProvider from "open-sse/providers/registry/cursor.js";
 import antigravityProvider from "open-sse/providers/registry/antigravity.js";
-import { fetchModelsFetcherIds } from "@/sse/services/allowedModels.js";
+import { fetchModelsFetcherIds, resolveOpenAIConnectionModels } from "@/sse/services/allowedModels.js";
 
 const GEMINI_CLI_MODELS_URL = "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
 
@@ -29,9 +28,6 @@ const GEMINI_CLI_MODELS_URL = "https://cloudcode-pa.googleapis.com/v1internal:fe
 // `{project}` body) and requires the Antigravity IDE User-Agent — without it the
 // same request is rejected with 403 PERMISSION_DENIED.
 const ANTIGRAVITY_MODELS_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
-
-// Model discovery must identify as the same Codex CLI version as inference.
-const CODEX_MODELS_URL = `https://chatgpt.com/backend-api/codex/models?client_version=${codexProvider.transport.cliVersion}`;
 
 const parseOpenAIStyleModels = (data) => {
   if (Array.isArray(data)) return data;
@@ -87,8 +83,6 @@ const appendCodexReviewModels = (models) => models.flatMap((model) => {
     },
   ];
 });
-
-const parseCodexModels = (data) => appendCodexReviewModels(parseOpenAIStyleModels(data));
 
 const createOpenAIModelsConfig = (url, regCfg = null) => ({
   url,
@@ -206,20 +200,10 @@ const PROVIDER_MODELS_CONFIG = {
     parseResponse: (data) => data.data || []
   },
   codex: {
-    customResolver: buildOAuthResolver({
-      refreshFn: (conn) => refreshCodexToken(conn.refreshToken),
-      fetchFn: (token) => timedFetch(CODEX_MODELS_URL, {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-          "Authorization": `Bearer ${token}`,
-          "originator": "codex_cli_rs"
-        }
-      }),
-      parseFn: parseCodexModels,
-      errorLabel: "Failed to fetch Codex models"
-    })
+    customResolver: async connection => {
+      const result = await resolveOpenAIConnectionModels(connection);
+      return { ...result, models: appendCodexReviewModels(result.models) };
+    },
   },
   antigravity: {
     customResolver: buildOAuthResolver({
