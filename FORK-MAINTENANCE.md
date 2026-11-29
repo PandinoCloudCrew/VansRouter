@@ -9,6 +9,67 @@ The original implementation commits are `9f689cc` (writing plugins and npm lockf
 `302a6c3` (Docker runtime security updates). It does not describe features on
 the fork's default branch until these commits are merged there.
 
+## Upstream 0.92.8 and automatic OpenAI discovery, 2026-11-29
+
+Merge commit `2084248b` imports upstream `9b98668b` (tag `v0.92.8`).
+Feature source `4d36b0c2cb2247102fd2b864766f000bfc383402` builds candidate
+`0.92.8-writing.1`, OCI index:
+`sha256:fb5ae0f0072f219cceed23c4cd5ef9460abb332badd261d52d72916ec4fd9282`.
+
+Active OpenAI API-key and Codex OAuth connections now add live chat model IDs
+on catalog reads, cached per connection for five minutes. Explicit enabled-model
+selections and disabled models remain in force. New IDs appear in `/v1/models`
+and the dashboard alias/ACL catalog. Codex discovery carries the backend's
+Responses Lite flag, reasoning levels, vision support and context window into
+routing. Catalog failures retain static models and the last successful live
+result. No polling service or guessed prices were added. Ordinary OpenAI API
+catalog discovery was fixture-tested; no active API-key connection was available
+for a live OpenAI API test.
+
+Verification:
+- The same five regression checks on the unmodified merged source produced
+  three failures and two passes. All nine new discovery tests pass after the
+  change. The expanded discovery, Codex Lite, review-routing and ACL selection
+  passed 38 tests. Both HTTP/2 tests pass.
+- Full macOS suite: 5,652 passed, nine failed, 123 skipped, one todo. All nine
+  failure names match the fresh pre-merge baseline of 5,623 passed, nine failed,
+  123 skipped, one todo. The full suite remains non-green.
+- Frozen pnpm install and production build passed. The standalone verifier
+  reported 110 normalized symlinks, 21 required files and `coldStart:true`.
+- Both Linux architectures built from the committed source with provenance and
+  SBOM attestations. Registry inspection matches the exact index and contains
+  amd64 and arm64 manifests. Actual runtime architectures were `x64` and `arm64`.
+- Both isolated containers returned version 0.92.8, health/readiness 200,
+  login 200, dashboard redirect 307 and authenticated discovery 200 with 38
+  models, including `cx/gpt-6.2-sol` and `cx/gpt-6.2-astra`. Unauthenticated
+  discovery returns 401. Both models returned HTTP 200 and exactly `OK` through
+  the amd64 router's chat endpoint with reasoning effort `low`.
+- SQLite integrity is `ok`; all stored setting hashes and entity ID sets match
+  production: 12 API keys, nine connections, zero nodes and ten combos. The test
+  database copy had refresh tokens removed to prevent isolated tests from
+  rotating production credentials.
+- On both architectures, 33,554,432 bytes reaches authentication (401), one
+  extra byte returns 413, and all 16 login JS/CSS assets return 200. Full human
+  OIDC sign-in was not exercised.
+
+The new image was pushed successfully to `pcc-staging`. Its automatic image and
+Grype scans report `failed`, not a clean security result. The dependency scan
+completed with zero findings. Image scan `1eb9c16f-25a1-41d3-9eb9-f88660b79ce5`
+and Grype scan `6ae57cd6-a917-46ce-b84a-230047c6155e` expose no findings through
+the CLI. A rescan request returned HTTP 403. No scan failures or findings were
+suppressed, and no policy was changed. The operator's earlier promotion covered
+0.92.6, not this candidate. Production activation is pending 0.92.8 promotion.
+
+Recovery files are retained on srv0 under
+`/home/pcc/builds/vansrouter-0.92.8-writing.1-20261129/`. The full volume snapshot
+and online SQLite backup were uploaded to `r2:pcc-9router/backups/pcc-soho-srv0/`
+as `9router_9router-data-20261129-0928.tar.gz` and
+`predeploy-0.92.8-writing.1-20261129.sqlite.gz`. Downloaded rclone checks reported
+zero differences and two matching files. SQLite SHA-256:
+`cbb2f93dc8ca8e5819faa592486378e0bf71aa1dc5bb2eb735e1e123b0893f2b`.
+The proposed Compose pin retains `9router-data` and the 32 MiB limit. Production
+still uses `0.91.90-writing.2`; refresh the online backup before activation.
+
 ## Upstream synchronization candidate, 2026-11-28
 
 Source merge `5c5daf70` imports `origin/main` at `b6e40533` (0.92.6).

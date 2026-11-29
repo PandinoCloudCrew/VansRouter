@@ -2,6 +2,14 @@ schema_version: 1
 subjects:
   - name: vansrouter
     kind: image
+    version: "0.92.8-writing.1"
+    ak:
+      instance: pcc
+      repository: pcc-staging
+      artifact_path: v2/vansrouter/manifests/0.92.8-writing.1
+      digest: sha256:fb5ae0f0072f219cceed23c4cd5ef9460abb332badd261d52d72916ec4fd9282
+  - name: vansrouter
+    kind: image
     version: "0.91.90-writing.2"
     ak:
       instance: pcc
