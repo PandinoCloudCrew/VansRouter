@@ -2,6 +2,26 @@
 
 Repairs the OAuth wiring for the providers shipped in #181 and fixes the correctness issues found in the follow-up audit.
 
+## PCC fork: automatic OpenAI discovery
+
+- The private 0.92.8-writing.1 candidate imports upstream v0.92.8 and adds live
+  OpenAI/Codex chat catalogs, cached per connection for five minutes. Existing
+  model selections, disabled models and API-key ACLs remain in force.
+- Newly discovered Codex models carry their Responses Lite transport, reasoning
+  levels, vision support and context limits. GPT-6.2 Sol and Astra each returned
+  HTTP 200 and `OK` through the candidate router. Ordinary OpenAI API discovery
+  was fixture-tested because no active OpenAI API-key connection was available.
+- Verification: 38 focused tests and both HTTP/2 tests passed. Full macOS suite
+  reported 5,652 passed, nine failed, 123 skipped and one todo; all failure names
+  match the fresh baseline. Frozen install, production build, standalone cold
+  start and isolated amd64/arm64 runtime checks passed. SQLite setting hashes
+  and entity IDs match production; both platforms preserve the 32 MiB ceiling
+  and serve all 16 login assets. Full human OIDC login was not tested.
+- Candidate publication succeeded. Image/Grype scans failed and the configured
+  CLI rescan request returned HTTP 403; no clean image-security result is
+  claimed. Production activation awaits promotion of this candidate. Detailed
+  digest, scan IDs, backup evidence and limitations: [FORK-MAINTENANCE.md](FORK-MAINTENANCE.md).
+
 ## Provider OAuth
 
 - Registered `nous`, `minimax-code`, `minimax-code-global`, and `muse` in the live OAuth registry (`src/lib/oauth/providers.js`). The OAuth API route imports `@/lib/oauth/providers`, which resolves to that file; the PR had added the new providers only to `src/lib/oauth/providers/index.js`, so every connect attempt returned HTTP 500 `Unknown provider: nous|minimax-code|minimax-code-global`. This is the fix for the report on #181.
