@@ -9,6 +9,43 @@ The original implementation commits are `9f689cc` (writing plugins and npm lockf
 `302a6c3` (Docker runtime security updates). It does not describe features on
 the fork's default branch until these commits are merged there.
 
+## Production deployment, 2026-11-29
+
+The operator promoted `0.92.8-writing.1`. Production now runs
+`registry.pcc.fyi/pcc/vansrouter:0.92.8-writing.1@sha256:fb5ae0f0072f219cceed23c4cd5ef9460abb332badd261d52d72916ec4fd9282`.
+The normal amd64 pull on srv0 returned the same index digest before activation.
+Application source is `4d36b0c2cb2247102fd2b864766f000bfc383402`. The source
+branch and candidate verification were pushed to `pcc/codex/writing-plugins`.
+
+Production verification:
+- Container health is `healthy`. Public health/readiness and login return 200,
+  version reports `0.92.8`, and dashboard access redirects with 307. A genuine
+  navigation-style OIDC initiation redirects with 307 to `https://sso.pandino.co`.
+  Full human OIDC sign-in was not tested.
+- Authenticated public discovery returns 38 models and includes GPT-6.2 Sol
+  and Astra with their live limits and reasoning levels. Both models returned
+  HTTP 200 and exactly `OK` through the production router with effort `low`.
+- SQLite integrity is `ok`. Stored setting hashes and all key, connection,
+  node and combo ID sets match the fresh preactivation baseline: 12 keys,
+  nine connections, zero nodes and ten combos.
+- The exact original volume `9router_9router-data:/app/data:rw` remains attached.
+  `DATA_DIR=/app/data` and `NINEROUTER_MAX_BODY_BYTES=33554432` remain configured.
+- Authenticated requests at exactly 33,554,432 bytes reach missing-model
+  validation (400), while 33,554,433 bytes returns 413, both internally and
+  through the public URL. These requests contain no model and cannot invoke a
+  provider. Remote anonymous requests are rejected by the API-key guard first.
+  All 16 public login JS/CSS assets return 200.
+
+The fresh online SQLite backup is `preactivate-0.92.8-writing.1-20261129.sqlite.gz`
+in `r2:pcc-9router/backups/pcc-soho-srv0/`. Download verification reported zero
+differences and one matching file. Its uncompressed SHA-256 is `0b5cf1a2d123f3c106f46e3e5b1c4513d5fb57f1d536ab5481d96b4dedd67f17`.
+The earlier full volume snapshot remains available. Recovery files and the
+previous immutable image configuration are retained under
+`/home/pcc/builds/vansrouter-0.92.8-writing.1-20261129/`, including
+`compose.preactivate.yaml`. Rollback changes the image and retains the same volume.
+
+AK scans are operator-owned. Agents must not trigger or review them.
+
 ## Upstream 0.92.8 and automatic OpenAI discovery, 2026-11-29
 
 Merge commit `2084248b` imports upstream `9b98668b` (tag `v0.92.8`).
@@ -58,7 +95,7 @@ completed with zero findings. Image scan `1eb9c16f-25a1-41d3-9eb9-f88660b79ce5`
 and Grype scan `6ae57cd6-a917-46ce-b84a-230047c6155e` expose no findings through
 the CLI. A rescan request returned HTTP 403. No scan failures or findings were
 suppressed, and no policy was changed. The operator's earlier promotion covered
-0.92.6, not this candidate. Production activation is pending 0.92.8 promotion.
+0.92.6, not this candidate. The operator subsequently promoted this exact digest; production deployment is recorded above.
 
 Recovery files are retained on srv0 under
 `/home/pcc/builds/vansrouter-0.92.8-writing.1-20261129/`. The full volume snapshot
@@ -67,8 +104,7 @@ as `9router_9router-data-20261129-0928.tar.gz` and
 `predeploy-0.92.8-writing.1-20261129.sqlite.gz`. Downloaded rclone checks reported
 zero differences and two matching files. SQLite SHA-256:
 `cbb2f93dc8ca8e5819faa592486378e0bf71aa1dc5bb2eb735e1e123b0893f2b`.
-The proposed Compose pin retains `9router-data` and the 32 MiB limit. Production
-still uses `0.91.90-writing.2`; refresh the online backup before activation.
+The proposed Compose pin retains `9router-data` and the 32 MiB limit. This candidate snapshot preceded activation; the fresh online backup and production results are recorded above.
 
 ## Upstream synchronization candidate, 2026-11-28
 
