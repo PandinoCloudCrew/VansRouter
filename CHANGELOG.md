@@ -1,3 +1,57 @@
+# v0.92.8 (2026-11-28)
+
+Repairs the OAuth wiring for the providers shipped in #181 and fixes the correctness issues found in the follow-up audit.
+
+## Provider OAuth
+
+- Registered `nous`, `minimax-code`, `minimax-code-global`, and `muse` in the live OAuth registry (`src/lib/oauth/providers.js`). The OAuth API route imports `@/lib/oauth/providers`, which resolves to that file; the PR had added the new providers only to `src/lib/oauth/providers/index.js`, so every connect attempt returned HTTP 500 `Unknown provider: nous|minimax-code|minimax-code-global`. This is the fix for the report on #181.
+- Deleted `src/lib/oauth/providers/index.js`: it was imported by nothing and 19 of its local imports did not exist. The per-provider handlers it referenced remain in place.
+- Device-code polling now forwards `extraData` in the generic PKCE branch, so MiniMax Code's user-code variant (device-code responses without a `device_code`) can complete the flow.
+- The OAuth modal's device-code list is now the shared `src/shared/constants/oauthProviders.js` constant and includes `muse`. A new invariant test asserts every listed provider resolves through the live registry.
+
+## Reliability & Compatibility
+
+- Provider "Test All" now supports `minimax-code` / `minimax-code-global`; expired tokens refresh through the canonical `refreshProviderCredentials` path instead of the hand-rolled fallback.
+- Models listing accepts OAuth-only connections (`apiKey || accessToken`), fixing the 400 on MiniMax Code.
+- MiniMax Code usage requests honor the per-connection proxy; requests without a connection proxy keep using bare fetch so the global proxy patch still applies.
+- MiniMax quota normalization now remaps only a 403 that names the balance. `insufficient permissions` stays 403 and reaches the refresh path; 402 keeps its `billing_error` classification and longer cooldown.
+- Thinking normalization preserves `output_config.format` (structured output/json schema) while rewriting `output_config.effort`.
+- OpenAI-compatible nodes resolve the target format from the stored `providerSpecificData.apiType`, so editing a node between `chat` and `responses` no longer sends a body that disagrees with the URL.
+- Provider icons serve the shipped `nous.png`; MiniMax Code registries use the canonical `oauth.deviceCodeUrl` key.
+- Removed two no-op MiniMax M3.1 thinking-level rows and bounded the refresh-dedup cache (500 entries plus a TTL sweep) so rotated refresh tokens are not retained for the process lifetime.
+
+## Tests
+
+- New `tests/unit/oauth-provider-wiring.test.js` (fails before this change with `Unknown provider: nous`), `tests/unit/thinking-output-config.test.js`, and `tests/unit/openai-compatible-target-format.test.js`.
+- Updated `tests/unit/minimax-code.test.js` for the 402/403 split and permission-error passthrough.
+- `pnpm test`: **5628 passed**, 123 skipped, 1 todo (5752 total). `pnpm run test:server`: **2/2**. `pnpm lint:undef`: clean. `pnpm run lint`: **0 errors** (308 pre-existing warnings). `pnpm run build`: pass.
+- No live provider OAuth handshake was performed (no provider credentials in this environment); the fix is verified at the registry, route-branch, and unit level.
+
+# v0.92.7 (2026-11-28)
+
+Security hardening and release-pipeline fixes from the open-PR audit, plus white-box coverage for the OpenCode WARP rotation.
+
+## Security
+
+- MITM Root CA private key is written with mode `0600` and existing keys are retrofitted when the CA is generated, loaded, or the MITM server starts (`#206`). The chmod is best-effort on POSIX and never blocks the key from being used.
+- `restrictPrivateKeyPermissions` is covered for already-restricted keys, missing keys, unusable input, and `chmod` failure (EPERM).
+
+## Release Infrastructure
+
+- npm publish verification now waits up to **90 minutes** (180 × 30 s) with a 120-minute job timeout, and the failure-recovery docs describe npm's asynchronous publish processing (`#207`). This fixes the repeated `publish-npm` failures on v0.92.5/v0.92.6, where npm listed the version 40–55 minutes after accepting it.
+- The release-hardening contract test now requires at least 60 minutes of registry visibility and checks the new diagnostic messages.
+
+## Tests
+
+- New `tests/unit/warp-egress-whitebox.test.js`: probe parsing (`warp=on/off`, empty trace, curl failure), `docker rm` failure tolerated, `docker run` failure with lock release, readiness-deadline timeout with a reusable lock, and container/port/image environment overrides.
+- Extended `opencode-warp-rotation.test.js` (rotation failure → 60 s wait, rotator rejection → fail-closed 503, no pool bench), `noauth-proxy-fallback.test.js` (WARP with zero pools), and `mitm-key-permissions.test.js` (chmod branches).
+- Focused white-box set: **46/46 pass**. Full suite: **5615 passed**, 123 skipped, 1 todo; the 4 `codex-stt-*` failures reproduce on the unmodified tree (pre-existing).
+- `pnpm run build`: pass.
+
+## Repository Maintenance
+
+- Closed six superseded PRs (`#181`, `#180`, `#179`, `#177`, `#174`, `#67`) after verifying their files are identical on main or their test files pass there; merged `#206` and `#207`.
+
 # v0.92.6 (2026-11-28)
 
 Hardening for the scoped OpenCode-free WARP egress after concurrency and failure stress testing.
