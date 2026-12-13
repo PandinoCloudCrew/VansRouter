@@ -42,6 +42,7 @@ async function main() {
       db: {
         type: 'string'
       },
+      'zero-unpriced': { type: 'boolean' },
       timezone: { type: 'string' },
       rates: {
         type: 'string'
@@ -52,6 +53,7 @@ async function main() {
     }
   });
   check(v.db && !(v.rates && v.timezone), 'Usage: node scripts/reprice-usage.mjs --db PATH [--timezone ZONE | --rates FILE] [--apply REVIEW_HASH]');
+  check(!(v.rates && v['zero-unpriced']), '--zero-unpriced requires whole-database mode');
   const path = realpathSync(v.db),
     spec = v.rates ? JSON.parse(readFileSync(v.rates, 'utf8')) : {timeZone:v.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, windows:[]};
   check(typeof spec.timeZone === 'string' && spec.timeZone && Array.isArray(spec.windows) && (!v.rates || spec.windows.length), 'Specify deployment timeZone and nonempty windows');
@@ -79,7 +81,8 @@ async function main() {
         const base = codex && model?.endsWith(CODEX_REVIEW_SUFFIX) ? model.slice(0,-CODEX_REVIEW_SUFFIX.length) : model;
         const catalog = own(PROVIDER_PRICING,provider) ? PROVIDER_PRICING[provider] : {};
         const rates = [model,base].flatMap(id=>[own(catalog,id) && catalog[id],own(MODEL_PRICING,id) && MODEL_PRICING[id]]).find(Boolean);
-        spec.windows.push({provider,model,rateModel:base,rates:rates??null,reasoning:codex || provider==='openai' ? 'included':'unspecified'});
+        const zeroFallback = !rates && v['zero-unpriced'] === true;
+        spec.windows.push({provider,model,rateModel:base,zeroFallback,rates:rates ?? (zeroFallback ? Object.fromEntries(fields.map(k => [k,0])) : null),reasoning:codex || provider==='openai' ? 'included':'unspecified'});
       }
     }
     const rows = db.prepare('SELECT id,timestamp,provider,model,apiKey,connectionId,endpoint,promptTokens,completionTokens,tokens,cost FROM usageHistory WHERE provider IS ? AND model IS ?' + (v.rates ? ' AND julianday(timestamp)>=julianday(?) AND julianday(timestamp)<julianday(?)' : '') + ' ORDER BY id');

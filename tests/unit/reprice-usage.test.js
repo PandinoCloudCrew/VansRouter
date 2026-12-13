@@ -226,3 +226,8 @@ it('discovers all retained dates and models, prices Terra/Luna review aliases an
  const run=spawnSync(process.execPath,['scripts/reprice-usage.mjs','--db',join(dir,'data.sqlite'),'--timezone','UTC'],{encoding:'utf8'});
  const report=JSON.parse(run.stdout);expect(run.status).not.toBe(0);expect(report.windows.map(w=>w.matched).reduce((a,b)=>a+b,0)).toBe(5);expect(report.windows.find(w=>w.model==='gpt-6-luna-review')).toMatchObject({matched:1,newTotal:0.15});expect(report.windows.find(w=>w.model==='gpt-6.1-terra')).toMatchObject({matched:1,newTotal:1.5});expect(report.windows.find(w=>w.model==='unlisted-model')).toMatchObject({matched:3,blocked:3});
 });
+it('explicit zero fallback applies only to absent rates and updates daily costs',ctx=>{
+ const {db,dir}=fixture(ctx); db.exec('DELETE FROM usageHistory WHERE id=5');
+ const go=(...args)=>spawnSync(process.execPath,['scripts/reprice-usage.mjs','--db',join(dir,'data.sqlite'),'--timezone','UTC','--zero-unpriced',...args],{encoding:'utf8'});
+ const p=go();expect(p.status,p.stderr).toBe(0);const report=JSON.parse(p.stdout);expect(report.windows[0]).toMatchObject({zeroFallback:true,matched:4,newTotal:0,changed:3});expect(go('--apply',report.review).status).toBe(0);expect(db.prepare('SELECT sum(cost) AS n FROM usageHistory').get().n).toBe(0);expect(JSON.parse(db.prepare('SELECT data FROM usageDaily').get().data).cost).toBe(0);db.exec("UPDATE usageHistory SET tokens='{}'");expect(go().status).not.toBe(0);
+});

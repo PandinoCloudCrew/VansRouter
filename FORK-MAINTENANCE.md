@@ -57,6 +57,8 @@ ssh srv0 'docker exec -i -w /app/open-sse 9router node --input-type=module - --d
 jq '.windows[] | select(.blocked > 0) | {provider,model,blocked,reasons}' production-reprice-preview.json
 ```
 
+By default a missing exact rate blocks the entire run. Only if the operator explicitly authorizes a zero estimate for unpriced calls, add `--zero-unpriced` to both preview and apply. Windows marked `zeroFallback: true` use zero, including when replacing a previous nonzero estimate. This does not change the catalog or mark the provider as free. All other checks remain active.
+
 A nonzero exit with a blocked-row report means **no write is permitted**, even for the priced models. An empty or malformed report is an execution failure. Investigate exact IDs, provider-specific rates and aliases; never set an unknown rate to zero to pass this check. On 2026-12-13 the production preview found 13 calls missing exact catalog rates across Codex, Kiro and NVIDIA. Terra and Luna were not blocked. Always use a fresh report rather than assuming these counts are current.
 
 After the report has zero blockers and the write is authorized, pause usage traffic, repeat the preview, and use the fresh `review` hash as `--apply REVIEW_HASH` on the same command before the input redirection. Follow the backup and verification steps above. Do not switch to a subset of models to bypass a blocked whole-database run.
