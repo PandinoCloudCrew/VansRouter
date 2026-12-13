@@ -9,6 +9,16 @@ The original implementation commits are `9f689cc` (writing plugins and npm lockf
 `302a6c3` (Docker runtime security updates). It does not describe features on
 the fork's default branch until these commits are merged there.
 
+## Current release and deployment policy
+
+Publish versioned fork images directly to `registry.pcc.fyi/pcc/vansrouter`.
+Do not push to `pcc-staging` or attempt staging promotion: that registry was deleted.
+Earlier staging references below are historical. Verify the published digest and both
+Linux architectures. Before an authorized deployment, retain the previous Compose
+configuration and back up SQLite. Pin the verified digest on srv0, preserve the
+existing volume and environment, and verify health, readiness and version.
+AK scans remain operator-owned.
+
 ## SOP: Update OpenAI and Codex model pricing
 
 Run this check before publishing a fork update that imports new models, and when OpenAI announces a price change. Discovery supplies model IDs, not billing rates.
