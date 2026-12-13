@@ -69,6 +69,11 @@ export const MODEL_PRICING = {
   "gpt-5.6-sol":                  { input: 5.00,  output: 30.00, cached: 0.50,  reasoning: 30.00,  cache_creation: 5.00  },
   // OpenAI Standard short-context pricing (developers.openai.com/api/docs/pricing).
   // Long-context pricing is higher, but this table currently stores one rate per model.
+  // Astra 6.2: https://developers.openai.com/api/docs/models/gpt-6.2-astra
+  // Standard short-context estimates use the 30-minute cache-write rate.
+  "gpt-6.3-astra":                  { input: 8, output: 40, cached: 0.40, reasoning: 40, cache_creation: 10 },
+  "gpt-6.2-astra":                  { input: 8, output: 40, cached: 0.40, reasoning: 40, cache_creation: 10 },
+  "gpt-6.2-sol":                    { input: 2, output: 10, cached: 0.10, reasoning: 10, cache_creation: 2.50 },
   "gpt-6-astra":                  { input: 10.00, output: 50.00, cached: 1.00,  reasoning: 50.00,  cache_creation: 12.50 },
   "gpt-6.1-sol":                  { input: 2.00,  output: 10.00, cached: 0.10,  reasoning: 10.00,  cache_creation: 2.50  },
   "gpt-6.1-terra":                { input: 1.00,  output: 5.00,  cached: 0.05,  reasoning: 5.00,   cache_creation: 1.25  },
@@ -169,7 +174,13 @@ export const MODEL_PRICING = {
  * Only include entries where price DIFFERS from MODEL_PRICING.
  * Keyed by provider alias (cc, cx, gc, gh, ...) or provider id (openai, anthropic, ...).
  */
+const openAiDefaults = Object.fromEntries(
+  Object.entries(MODEL_PRICING).filter(([id]) => /^(gpt-|o[13](?:-|$))/.test(id))
+);
+
 export const PROVIDER_PRICING = {
+  openai: openAiDefaults,
+  codex: openAiDefaults,
   // GitHub Copilot (gh) — explicit override, matches canonical gpt-5.3-codex rate
   gh: {
     "gpt-5.3-codex": { input: 1.75, output: 14.00, cached: 0.175, reasoning: 14.00, cache_creation: 1.75 },
