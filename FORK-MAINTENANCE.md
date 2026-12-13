@@ -9,6 +9,16 @@ The original implementation commits are `9f689cc` (writing plugins and npm lockf
 `302a6c3` (Docker runtime security updates). It does not describe features on
 the fork's default branch until these commits are merged there.
 
+## SOP: Update OpenAI and Codex model pricing
+
+Run this check before publishing a fork update that imports new models, and when OpenAI announces a price change. Discovery supplies model IDs, not billing rates.
+
+1. **Identify the model.** Compare the OpenAI and Codex IDs in the candidate’s authenticated `/v1/models` response with `MODEL_PRICING` in `open-sse/providers/pricing.js`. For `cx/gpt-6.2-sol`, look up `gpt-6.2-sol`. Check exact entries: a wildcard match or a displayed zero does not verify a rate.
+2. **Verify the rates.** Use [OpenAI’s API pricing table](https://developers.openai.com/api/docs/pricing) or the official page for the exact model. Use Standard short-context USD per million tokens, not Batch, long-context, or priority rates. Record the source URL, date checked, and any effective date in the change description. If no official rate is available, leave the entry unchanged and note the gap in the release notes. Do not copy a sibling model’s rate.
+3. **Update the table.** Add or edit the exact ID in `MODEL_PRICING`. Map input, output, cached input, and 30-minute cache writes to `input`, `output`, `cached`, and `cache_creation`. Use the output rate for `reasoning` when the provider bills reasoning as output. For supported OpenAI ID patterns, `openAiDefaults` exposes the same row to OpenAI and Codex; do not duplicate it or change discovery. Codex values are API-equivalent estimates, not subscription charges.
+4. **Verify before publishing.** Add or update the model’s expected row in `tests/unit/openai-current-pricing.test.js` using the official values. From the repo root, run `node_modules/.bin/vitest run -c tests/vitest.config.js tests/unit/openai-current-pricing.test.js`. The test checks both providers, the settings defaults, and a sample cost with cached input. Do not publish the pricing change if any check fails.
+5. **Check the running release.** In Pricing Settings, confirm the model and rates for the relevant provider. A saved per-provider/model override takes precedence over the shipped default; do not reset it without the operator’s approval. New requests use the effective rate. Updating the table does not recalculate historical usage.
+
 ## Production deployment, 2026-11-29
 
 The operator promoted `0.92.8-writing.1`. Production now runs
