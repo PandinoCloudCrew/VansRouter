@@ -29,6 +29,38 @@ Run this check before publishing a fork update that imports new models, and when
 4. **Verify before publishing.** Add or update the model’s expected row in `tests/unit/openai-current-pricing.test.js` using the official values. From the repo root, run `node_modules/.bin/vitest run -c tests/vitest.config.js tests/unit/openai-current-pricing.test.js`. The test checks both providers, the settings defaults, and a sample cost with cached input. Do not publish the pricing change if any check fails.
 5. **Check the running release.** In Pricing Settings, confirm the model and rates for the relevant provider. A saved per-provider/model override takes precedence over the shipped default; do not reset it without the operator’s approval. New requests use the effective rate. Updating the table does not recalculate historical usage.
 
+### Optional: reprice retained history
+
+Use `scripts/reprice-usage.mjs` manually with a Node runtime that supports `node:sqlite` backup (Node 22.16+ on the 22.x line). Discovery and startup never run it. It considers **every retained call** for each exact stored provider/model pair in each UTC window, not just zero-cost calls. It updates estimates, not provider invoices. The historical token breakdown and daily buckets must still exist. No history can be recovered from a daily total alone.
+
+1. Prepare a private, consistent SQLite snapshot using the online backup API. Do not copy only the main file from a live WAL database. Use the deployment timezone for day buckets. For a read-only mount, convert the **disposable snapshot only** to DELETE journal mode before mounting if the SQLite reader cannot open a WAL database there.
+2. **Default: preview the whole database, no dates or model list.** From the checkout containing the script and pricing table, run `node scripts/reprice-usage.mjs --db /path/to/snapshot.sqlite --timezone UTC` (use the deployment’s timezone). This enumerates every retained provider/model pair and uses current exact catalog rates, including base-model rates for generated Codex `-review` aliases. It reports unknown rates, saved overrides, and unsupported token shapes as blocked rather than guessing. One blocked row prevents the entire apply. This mode estimates all history at current catalog prices; it does **not** reconstruct past invoices. Run the same command against the target for a fresh review hash before an authorized apply.
+3. **Optional: historical rate windows.** Create a JSON rate file. Verify every rate and its effective period with the provider before applying. Split windows at rate changes. `from` is inclusive; `until` is exclusive. Both are UTC timestamps with milliseconds. Record the dated source alongside the file. Example **shape**, not evidence that these rates applied for your chosen dates:
+
+   ```json
+   {"timeZone":"UTC","windows":[{"provider":"codex","model":"gpt-6.2-sol","from":"2026-12-01T00:00:00.000Z","until":"2026-12-02T00:00:00.000Z","reasoning":"included","rates":{"input":2,"output":10,"cached":0.1,"cache_creation":2.5,"reasoning":10}}]}
+   ```
+
+   Rates are USD per million tokens. Use `included` when reasoning is part of the saved completion count (OpenAI/Codex), `additional` only when the provider reports it separately. Do not use one rate window for mixed billing tiers or cache-retention rates unless a single-rate estimate is intentional. Review estimated token counts as estimates. Missing canonical cache counts, ambiguous Gemini reasoning, or endpoint buckets that no longer agree with history block the run. A saved model-specific override blocks the run; investigate rather than clearing it to force a result.
+4. Preview specific windows: `node scripts/reprice-usage.mjs --db /path/to/snapshot.sqlite --rates rates.json`. Review each window’s counts, old and proposed totals, blocked reasons, and `review` hash. No keys or individual requests are printed. Blocked rows refuse the entire apply; partial totals are not a final estimate.
+5. After approval, pause usage writes and preview again against the actual target. Run the same command with `--apply REVIEW_HASH`. The script obtains a write lock, checks the reviewed inputs, makes an integrity-checked backup in a private sibling directory, and updates history and daily cost breakdowns in one transaction. Keep enough free space for a full database backup and the transaction. Never pass the live database path for a rehearsal.
+6. Repeat the preview: `changed` and `blocked` should both be zero. Compare independent totals and verify unchanged request/token counts. Restart the router to clear in-memory recent usage before checking the dashboard. If rollback is necessary, stop writers and restore the verified pre-apply database using the deployment recovery procedure; do not overwrite an active database or reuse stale WAL files. Restoring a backup discards later writes, so verify before resuming traffic.
+
+#### Production command (srv0)
+
+From the fork checkout, stream the committed script to Node in the `9router` container. Use `/app/open-sse` as the working directory: the production image has no `/app/scripts`. The script reads the pricing catalog **from the deployed image**, not from the local checkout. Deploy verified rate changes first if that catalog is stale.
+
+```bash
+umask 077
+ssh srv0 'docker exec -i -w /app/open-sse 9router node --input-type=module - --db /app/data/db/data.sqlite --timezone UTC' \
+  < scripts/reprice-usage.mjs > production-reprice-preview.json
+jq '.windows[] | select(.blocked > 0) | {provider,model,blocked,reasons}' production-reprice-preview.json
+```
+
+A nonzero exit with a blocked-row report means **no write is permitted**, even for the priced models. An empty or malformed report is an execution failure. Investigate exact IDs, provider-specific rates and aliases; never set an unknown rate to zero to pass this check. On 2026-12-13 the production preview found 13 calls missing exact catalog rates across Codex, Kiro and NVIDIA. Terra and Luna were not blocked. Always use a fresh report rather than assuming these counts are current.
+
+After the report has zero blockers and the write is authorized, pause usage traffic, repeat the preview, and use the fresh `review` hash as `--apply REVIEW_HASH` on the same command before the input redirection. Follow the backup and verification steps above. Do not switch to a subset of models to bypass a blocked whole-database run.
+
 ## Production deployment, 2026-11-29
 
 The operator promoted `0.92.8-writing.1`. Production now runs
