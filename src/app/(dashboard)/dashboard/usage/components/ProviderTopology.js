@@ -12,7 +12,7 @@ import {
   Controls,
   BaseEdge,
   getBezierPath,
-  useStore,
+  useNodesStore,
   useUpdateNodeInternals,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -300,7 +300,7 @@ const unmeasuredNodeIds = (s) => {
 // Safety net: if xyflow drops node measurements after ResizeObserver already
 // reported the current size, force a DOM re-measure so nodes/edges stay visible.
 function MeasurementGuard() {
-  const missing = useStore(unmeasuredNodeIds);
+  const missing = useNodesStore(unmeasuredNodeIds);
   const updateNodeInternals = useUpdateNodeInternals();
   useEffect(() => {
     if (!missing) return undefined;
