@@ -1,5 +1,6 @@
 # Unreleased
 
+- Updated app dependencies including Next.js 16.5.3, React 19.3.1 and better-sqlite3 13.2.0. The gateway now requires Node.js 22.19 or later.
 - Quota Tracker shows Codex account balances separately from reset credits and recognizes weekly limits in either quota window.
 - Added opt-in automatic Codex resets for expiring credits and exhausted weekly quotas, with a 24-hour natural refill exception. Routing is unchanged.
 

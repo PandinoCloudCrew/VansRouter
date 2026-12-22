@@ -100,13 +100,14 @@ describe("release hardening contracts", () => {
     expect(dockerfile).toContain("sha256sum -c -");
     expect(dockerfile).toContain("@sha256:");
     expect(dockerfile).toContain("npm_config_build_from_source=true");
-    expect(dockerfile).toContain("npm ci --ignore-scripts --no-audit --no-fund");
-    expect(dockerfile).toContain("linuxmusl-${bs_arch}.tar.gz");
-    expect(dockerfile).toContain("9b14618f3d9aa9b70daade965bca892f324b063e1cc7532b030d7138a8f9d070");
-    expect(dockerfile).toContain("b5e92ec2637bb578cc12b8b9b94877a82c3ef5e862ccc72d420706aab978bb9a");
+    const native = JSON.parse(read("docker/native-deps/package-lock.json")).packages["node_modules/better-sqlite3"];
+    expect(native.integrity).toMatch(/^sha512-/);
+    expect(`^${native.version}`).toBe(JSON.parse(read("package.json")).optionalDependencies["better-sqlite3"]);
+    expect(dockerfile).not.toContain("github.com/WiseLibs/better-sqlite3/releases/download");
+    expect(dockerfile).toContain("SQLite native driver: better-sqlite3");
     expect(dockerfile).toContain("ARG TAILSCALE_VERSION=1.102.4");
     expect(dockerfile).toContain("784b023e825e1cca7b146ac6a7aff08b179d60d10839b51019f315dab426c871");
-    expect(dockerfile).toContain("golang.org/x/crypto@v0.56.0 golang.org/x/image@v0.45.0");
+    expect(dockerfile).toContain("golang.org/x/crypto@v0.58.0 golang.org/x/image@v0.45.0");
   });
 
   it("requires an explicit VansRouter version while preserving 9router storage", () => {

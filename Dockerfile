@@ -39,34 +39,11 @@ ENV NEXT_TELEMETRY_DISABLED=1
 RUN pnpm run build && \
   node scripts/package-closure.cjs open /app/node_modules /app/runtime-deps
 
-# Step 2: Stage target-native runtime modules (better-sqlite3) for the TARGETPLATFORM.
-# The target binary is checksum-pinned and avoids running heavy Next.js build or extracting 500+ unrelated packages under QEMU.
+# The integrity-locked SQLite package includes musl prebuilds for x64 and arm64.
 FROM node:22.23.4-alpine@sha256:fe4f6d74e20370acb04ad889077d14d0f64a9c8ea6a42bc60cddf1e844699914 AS native-deps
-ARG TARGETARCH
 WORKDIR /app
-
-RUN apk add --no-cache curl ca-certificates
-
-# Keep the native dependency graph locked independently of the application install.
-# The prebuilt native binary is downloaded separately and checksum-verified; the
-# package install script is disabled so it cannot fetch an unpinned artifact.
 COPY docker/native-deps/package.json docker/native-deps/package-lock.json ./
-RUN npm ci --ignore-scripts --no-audit --no-fund && \
-  bs_version=12.10.0 && \
-  bs_abi=127 && \
-  test "$(node -p 'process.versions.modules')" = "$bs_abi" && \
-  bs_sha_x64=9b14618f3d9aa9b70daade965bca892f324b063e1cc7532b030d7138a8f9d070 && \
-  bs_sha_arm64=b5e92ec2637bb578cc12b8b9b94877a82c3ef5e862ccc72d420706aab978bb9a && \
-  case "${TARGETARCH:-amd64}" in \
-    amd64) bs_arch=x64; bs_sha="$bs_sha_x64" ;; \
-    arm64) bs_arch=arm64; bs_sha="$bs_sha_arm64" ;; \
-    *) echo "Unsupported arch: ${TARGETARCH:-amd64}"; exit 1 ;; \
-  esac && \
-  archive=/tmp/better-sqlite3-linux-musl.tgz && \
-  curl -fsSL "https://github.com/WiseLibs/better-sqlite3/releases/download/v${bs_version}/better-sqlite3-v${bs_version}-node-v${bs_abi}-linuxmusl-${bs_arch}.tar.gz" -o "$archive" && \
-  echo "${bs_sha}  ${archive}" | sha256sum -c - && \
-  tar -xzf "$archive" -C node_modules/better-sqlite3 && \
-  test -f node_modules/better-sqlite3/build/Release/better_sqlite3.node
+RUN npm ci --ignore-scripts --no-audit --no-fund
 RUN node -e "const Database = require('better-sqlite3'); const db = new Database(':memory:'); db.prepare('SELECT 1').get(); db.close(); console.log('native dependency stage: better-sqlite3')"
 
 # ponytail: rebuild the stable release until upstream binaries include these security fixes.
@@ -130,8 +107,7 @@ COPY --from=builder /app/node_modules/node-forge ./node_modules/node-forge
 # SQLite is loaded dynamically by src/lib/db/driver.js; keep the target-architecture
 # native driver staged in native-deps.
 COPY --from=native-deps /app/node_modules/better-sqlite3 ./node_modules/better-sqlite3
-COPY --from=native-deps /app/node_modules/bindings ./node_modules/bindings
-COPY --from=native-deps /app/node_modules/file-uri-to-path ./node_modules/file-uri-to-path
+COPY --from=native-deps /app/node_modules/node-addon-api ./node_modules/node-addon-api
 # Ensure `next` is available at runtime in case tracing did not include it.
 COPY --from=builder /app/node_modules/next ./node_modules/next
 COPY --from=builder /app/node_modules/sql.js ./node_modules/sql.js

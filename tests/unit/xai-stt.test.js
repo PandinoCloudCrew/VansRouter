@@ -21,7 +21,6 @@ vi.mock("@/sse/services/model.js", () => ({
     return { provider, model };
   },
 }));
-vi.mock("@/sse/services/keyAccess.js", () => ({ getKeyAccessContext: vi.fn(), enforceKeyAccessResolved: vi.fn() }));
 vi.mock("@/sse/services/tokenRefresh.js", () => ({ checkAndRefreshToken: vi.fn() }));
 vi.mock("@/lib/network/connectionProxy.js", () => ({
   resolveConnectionProxyConfig: async () => ({ proxyPoolId: "pool-1", strictProxy: true }),
@@ -29,7 +28,6 @@ vi.mock("@/lib/network/connectionProxy.js", () => ({
 vi.mock("open-sse/utils/proxyFetch.js", () => ({ proxyAwareFetch: proxyFetch }));
 
 import { POST } from "@/app/api/v1/audio/transcriptions/route.js";
-import { enforceKeyAccessResolved } from "@/sse/services/keyAccess.js";
 import { PROVIDER_MODELS } from "open-sse/config/providerModels.js";
 
 const model = "grok-voice-transcribe-2.0";
