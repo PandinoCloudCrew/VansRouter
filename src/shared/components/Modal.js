@@ -13,6 +13,8 @@ const MODAL_SIZES = {
   full: "max-w-4xl",
 };
 
+let scrollLockCount = 0;
+
 export default function Modal({
   isOpen,
   onClose,
@@ -22,6 +24,7 @@ export default function Modal({
   size = "md",
   closeOnOverlay = true,
   showTrafficLights = true,
+  inert = false,
   className,
 }) {
   const sizeClass = MODAL_SIZES[size] || MODAL_SIZES.md;
@@ -31,21 +34,24 @@ export default function Modal({
   });
 
   useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "";
-    }
-    return () => { document.body.style.overflow = ""; };
+    if (!isOpen) return;
+    scrollLockCount += 1;
+    document.body.style.overflow = "hidden";
+    return () => {
+      scrollLockCount = Math.max(0, scrollLockCount - 1);
+      if (scrollLockCount === 0) {
+        document.body.style.overflow = "";
+      }
+    };
   }, [isOpen]);
 
   useEffect(() => {
     const handleEscape = (e) => {
-      if (e.key === "Escape" && isOpen) onCloseRef.current();
+      if (e.key === "Escape" && isOpen && !inert) onCloseRef.current();
     };
     document.addEventListener("keydown", handleEscape);
     return () => document.removeEventListener("keydown", handleEscape);
-  }, [isOpen]);
+  }, [isOpen, inert]);
 
   if (!isOpen) return null;
 
@@ -60,6 +66,9 @@ export default function Modal({
 
       {/* Modal content */}
       <div
+        role="dialog"
+        aria-modal="true"
+        inert={inert}
         className={cn(
           "relative w-full bg-surface",
           "border border-border-subtle",

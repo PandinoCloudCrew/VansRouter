@@ -1,5 +1,10 @@
 import { getApiKeys } from "@/lib/localDb";
+import { getApiKeyPeriodUsage } from "@/lib/db/index.js";
+import { isKindAllowed, isComboAllowed, isProviderAllowed } from "@/sse/services/auth.js";
+import { isKeyExpired, keyLimitStatus } from "@/shared/utils/keyLimits.js";
 import { resolveProviderId } from "@/shared/constants/providers.js";
+import { getModelMeta } from "open-sse/config/providerModels.js";
+import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { UPDATER_CONFIG } from "@/shared/constants/config";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { unwrapClinepassEnvelope } from "open-sse/utils/clinepassEnvelope.js";
@@ -46,11 +51,49 @@ function createSilentWavFile() {
   return new Blob([buffer], { type: "audio/wav" });
 }
 
-async function getInternalHeaders() {
+async function isKeyAllowedForTarget(key, model, kind) {
+  if (!key) return false;
+  const targetKind = kind === "chat" || !kind ? "llm" : kind;
+  if (!isKindAllowed(key, targetKind)) return false;
+  if (typeof model === "string" && model) {
+    if (model.startsWith("combo/") || !model.includes("/")) {
+      if (!isComboAllowed(key, model)) return false;
+    } else {
+      const provider = resolveProviderId(model.split("/")[0]);
+      if (!(await isProviderAllowed(key, provider))) return false;
+    }
+  }
+  return true;
+}
+
+async function isKeyUsable(key) {
+  if (isKeyExpired(key)) return false;
+  if (!key.limit) return true;
+  try {
+    return !keyLimitStatus(key, await getApiKeyPeriodUsage(key.key, key.limit.reset)).blocked;
+  } catch {
+    return true;
+  }
+}
+
+async function getInternalHeaders(model, kind) {
   let apiKey = null;
   try {
     const keys = await getApiKeys();
-    apiKey = keys.find((k) => k.isActive !== false)?.key || null;
+    const activeKeys = keys.filter((k) => k.isActive !== false && k.key && !isKeyExpired(k));
+    const isUnrestricted = (k) => k.allowedProviders == null && k.allowedCombos == null && k.allowedKinds == null;
+    for (const key of activeKeys.filter(isUnrestricted)) {
+      if (await isKeyUsable(key)) { apiKey = key.key; break; }
+    }
+    if (!apiKey) {
+      for (const key of activeKeys.filter((k) => !isUnrestricted(k))) {
+        if ((await isKeyAllowedForTarget(key, model, kind)) && (await isKeyUsable(key))) {
+          apiKey = key.key;
+          break;
+        }
+      }
+    }
+    if (!apiKey) apiKey = activeKeys[0]?.key || null;
   } catch {}
 
   const headers = { "Content-Type": "application/json" };
@@ -60,7 +103,8 @@ async function getInternalHeaders() {
 }
 
 async function pingModelByKindImpl(model, kind, baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`) {
-  const headers = await getInternalHeaders();
+  const accessModel = typeof model === "string" ? stripModelContextMarker(model).model : model;
+  const headers = await getInternalHeaders(accessModel, kind);
   const start = Date.now();
 
   if (kind === "embedding") {
@@ -140,15 +184,30 @@ async function pingModelByKindImpl(model, kind, baseUrl = `http://127.0.0.1:${pr
   }
 
   if (kind === "systemone") {
+    const slashIdx = typeof model === "string" ? model.indexOf("/") : -1;
+    const rawProvider = slashIdx > 0 ? model.slice(0, slashIdx) : "";
+    const rawModelId = slashIdx > 0 ? model.slice(slashIdx + 1) : model;
+    const resolvedProvider = rawProvider ? (resolveProviderId(rawProvider) || rawProvider) : "";
+    const meta = resolvedProvider ? (getModelMeta(resolvedProvider, rawModelId) || getModelMeta(rawProvider, rawModelId)) : null;
+    const isFieldsShape = meta?.payloadShape === "fields";
+
     const res = await fetch(`${baseUrl}/api/v1/systemone`, {
       method: "POST",
       headers,
       body: JSON.stringify({
         model,
         state: "Customer: I was charged twice for my order this morning.",
-        questions: {
-          probe: { type: "noul", instructions: "Is the customer reporting a billing problem?" },
-        },
+        ...(isFieldsShape
+          ? {
+              fields: {
+                probe: { type: "text", instructions: "Extract the billing issue reported by the customer." },
+              },
+            }
+          : {
+              questions: {
+                probe: { type: "noul", instructions: "Is the customer reporting a billing problem?" },
+              },
+            }),
       }),
       signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
@@ -162,9 +221,19 @@ async function pingModelByKindImpl(model, kind, baseUrl = `http://127.0.0.1:${pr
       return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status };
     }
 
-    const hasAnswers = parsed?.answers && typeof parsed.answers === "object" && Object.keys(parsed.answers).length > 0;
+    const answerMap = isFieldsShape
+      ? (parsed?.fields || parsed?.values || parsed?.answers || parsed?.result)
+      : parsed?.answers;
+    const hasAnswers = answerMap && typeof answerMap === "object" && Object.keys(answerMap).length > 0;
     if (!hasAnswers) {
-      return { ok: false, latencyMs, status: res.status, error: "Provider returned no answers for this model" };
+      return {
+        ok: false,
+        latencyMs,
+        status: res.status,
+        error: isFieldsShape
+          ? "Provider returned no extracted fields for this model"
+          : "Provider returned no answers for this model",
+      };
     }
     return { ok: true, latencyMs, error: null, status: res.status };
   }

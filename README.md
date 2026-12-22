@@ -17,9 +17,7 @@
 
 PCC fork: see the [writing plugins user guide](WRITING-PLUGINS.md) for independent
 Plain English, STE-inspired and Action-first controls, and [fork maintenance](FORK-MAINTENANCE.md)
-for security patches, validation and published images.
-
-
+for security patches, validation and published images. See the [fork compatibility specification](#fork-compatibility-optional-tool-arguments) for the upstream sync and tool strictness checks.
 
 ---
 
@@ -103,6 +101,18 @@ Exposes a single OpenAI-compatible `/v1` endpoint supporting:
 
 ### 2. Lossless Protocol Translation
 Send standard OpenAI requests to Anthropic Claude or Google Gemini models, or vice versa, without rewriting your client code. VansRouter handles tool-call schema conversion, stream chunk demuxing, thinking tags (`<think>`), and token estimation automatically.
+
+#### Fork compatibility: optional tool arguments
+
+Claude clients must be able to omit optional arguments when VansRouter translates a tool for OpenAI Responses or Codex. For example, a wiki client can send `edits` without `content`. Sending both is invalid. [Responses may normalize an unspecified `strict` setting](https://developers.openai.com/api/docs/guides/function-calling#strict-mode), so preserving the schema alone is insufficient.
+
+**Contract.** At the Claude-to-OpenAI conversion, preserve explicit `strict: true` and `strict: false`. Send `strict: false` when Claude omits the flag. Preserve the schema’s `required` list, including nested requirements. Do not fill missing arguments with placeholders, change native OpenAI defaults, or special-case wiki tools.
+
+**Upstream sync and acceptance:**
+
+1. Record the fork’s offline unit and translator baseline. Merge `origin/main` (v0.93.0, `cdbf22c4`) into a candidate based on `codex/writing-plugins`. Follow [fork maintenance](FORK-MAINTENANCE.md#upstream-synchronization-2026-09-15). Preserve the fork’s writing controls, model discovery, access restrictions, pricing overrides and dependency fixes.
+2. Check the serialized Codex request after translation. Omitted, false and true Claude flags must produce `false`, `false` and `true`, respectively. A native tool without a flag must still omit it. Run `node_modules/.bin/vitest run -c tests/vitest.config.js tests/unit/codex-tool-normalization.test.js` from the repository root.
+3. Compare the same offline suites against the baseline. Investigate new failures and verify the lockfiles and build before release. Source sync does not authorize a push, deployment, or live wiki edit. Only a separate end-to-end check can establish whether a deployed provider generates a valid edit.
 
 ### 3. Token & Context Optimization
 - **RTK (Real-Time Compression)**: Analyzes and trims repetitive tool outputs (`git diff`, `grep`, directory trees, test logs) within context history, reducing payload sizes on long sessions.

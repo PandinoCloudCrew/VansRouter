@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { getModelAliases, setModelAlias, getProviderConnections } from "@/models";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
-import { AI_MODELS } from "@/shared/constants/config";
+import { AI_MODELS } from "@/shared/constants/models";
 import { AI_PROVIDERS, getProviderAlias } from "@/shared/constants/providers";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
+import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { fetchModelsFetcherIds, buildModelsList } from "@/sse/services/allowedModels.js";
 
 // GET /api/models - Get models with aliases
@@ -11,6 +12,8 @@ export async function GET() {
   try {
     const modelAliases = await getModelAliases();
     const disabled = await getDisabledModels();
+    // Discovery must populate live limits before static models read their capabilities.
+    const routed = await buildModelsList(["llm"]);
 
     const models = AI_MODELS
       .filter((m) => {
@@ -23,11 +26,13 @@ export async function GET() {
         const providerAlias = getProviderAlias(m.provider) || m.provider;
         const routedModel = `${providerAlias}/${m.model}`;
         const c = getCapabilitiesForModel(m.provider, m.model);
+        const thinkingLevels = getThinkingLevels(m.provider, m.model);
         return {
           ...m,
           fullModel,
           routedModel,
           alias: modelAliases[fullModel] || m.model,
+          ...(Array.isArray(thinkingLevels) && thinkingLevels.length > 0 ? { thinking_levels: thinkingLevels } : {}),
           caps: {
             vision: c.vision,
             search: c.search,
@@ -66,7 +71,6 @@ export async function GET() {
     const openaiAliases = new Set(["cx", "openai", ...connections
       .filter(conn => conn.isActive !== false && ["codex", "openai"].includes(conn.provider))
       .map(conn => conn.providerSpecificData?.prefix).filter(Boolean)]);
-    const routed = await buildModelsList(["llm"]);
     for (const entry of routed) {
       const slash = entry.id.indexOf("/");
       const providerAlias = entry.id.slice(0, slash);

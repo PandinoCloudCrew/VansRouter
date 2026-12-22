@@ -3,7 +3,8 @@
 import { useState, useEffect } from "react";
 import { Card, Button, Input, Modal, Toggle, ConfirmModal } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
-import { getCurrentLocale, onLocaleChange } from "@/i18n/runtime";
+import { getCurrentLocale, onLocaleChange, translate } from "@/i18n/runtime";
+import { getPreferredLocale } from "@/i18n/preference";
 import { useHeadroom } from "./useHeadroom";
 import { usePxpipe } from "./usePxpipe";
 import TokenSaverSettings from "./TokenSaverSettings";
@@ -34,27 +35,39 @@ export default function TokenSaverClient() {
   const [writingPluginErrors, setWritingPluginErrors] = useState({});
   const [codeAware, setCodeAware] = useState(false);
   const [kompress, setKompress] = useState(true);
-  const [customPromptEnabled, setCustomPromptEnabled] = useState(false);
-  const [customPrompt, setCustomPrompt] = useState("");
+  const [promptSettings, setPromptSettings] = useState(null);
+  const [reaAllowEnabled, setReaAllowEnabled] = useState(false);
   const [pxpipeEnabled, setPxpipeEnabled] = useState(false);
   const [guards, setGuards] = useState({
     loopGuard: true,
     circuitBreaker: true,
     semaphore: true,
   });
-  const [locale, setLocale] = useState(getCurrentLocale);
+  const [locale, setLocale] = useState("en");
+  const [localeHydrated, setLocaleHydrated] = useState(false);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [settingsError, setSettingsError] = useState("");
 
   const { copied, copy } = useCopyToClipboard();
 
   const patchSetting = async (patch) => {
     try {
-      await fetch("/api/settings", {
+      const res = await fetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        const msg = data?.error || `Failed to save setting (HTTP ${res.status})`;
+        setSettingsError(msg);
+        return false;
+      }
+      setSettingsError("");
+      return true;
     } catch (error) {
-      console.log("Error updating setting:", error);
+      setSettingsError(error?.message || "Failed to save setting");
+      return false;
     }
   };
 
@@ -110,7 +123,12 @@ export default function TokenSaverClient() {
     blurMinChars: handlePxpipeMinCharsBlur,
   } = pxpipe;
 
-  useEffect(() => onLocaleChange(() => setLocale(getCurrentLocale())), []);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time client locale hydration before wenyan guard runs.
+    setLocale(getPreferredLocale());
+    setLocaleHydrated(true);
+    return onLocaleChange(() => setLocale(getCurrentLocale()));
+  }, []);
 
   const isWenyanLocale = WENYAN_LOCALES.includes(locale);
   const visibleCavemanLevels = isWenyanLocale
@@ -121,40 +139,43 @@ export default function TokenSaverClient() {
     : cavemanLevel;
 
   useEffect(() => {
-    if (effectiveCavemanLevel !== cavemanLevel) patchSetting({ cavemanLevel: effectiveCavemanLevel });
-  }, [cavemanLevel, effectiveCavemanLevel]);
+    if (!localeHydrated || !settingsLoaded) return;
+    if (effectiveCavemanLevel !== cavemanLevel) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- syncs persisted cavemanLevel when locale leaves Chinese.
+      setCavemanLevel(effectiveCavemanLevel);
+      patchSetting({ cavemanLevel: effectiveCavemanLevel });
+    }
+  }, [localeHydrated, settingsLoaded, cavemanLevel, effectiveCavemanLevel]);
 
   const handleRtkEnabled = async (value) => {
-    try {
-      const res = await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rtkEnabled: value }),
-      });
-      if (res.ok) setRtkEnabledState(value);
-    } catch (error) {
-      console.log("Error updating rtkEnabled:", error);
-    }
+    const prev = rtkEnabled;
+    setRtkEnabledState(value);
+    const ok = await patchSetting({ rtkEnabled: value });
+    if (!ok) setRtkEnabledState(prev);
   };
 
-  const handleCavemanEnabled = (value) => {
+  const handleCavemanEnabled = async (value) => {
+    const prev = cavemanEnabled;
     setCavemanEnabled(value);
-    patchSetting({ cavemanEnabled: value });
+    if (!(await patchSetting({ cavemanEnabled: value }))) setCavemanEnabled(prev);
   };
 
-  const handleCavemanLevel = (level) => {
+  const handleCavemanLevel = async (level) => {
+    const prev = cavemanLevel;
     setCavemanLevel(level);
-    patchSetting({ cavemanLevel: level });
+    if (!(await patchSetting({ cavemanLevel: level }))) setCavemanLevel(prev);
   };
 
-  const handlePonytailEnabled = (value) => {
+  const handlePonytailEnabled = async (value) => {
+    const prev = ponytailEnabled;
     setPonytailEnabled(value);
-    patchSetting({ ponytailEnabled: value });
+    if (!(await patchSetting({ ponytailEnabled: value }))) setPonytailEnabled(prev);
   };
 
-  const handlePonytailLevel = (level) => {
+  const handlePonytailLevel = async (level) => {
+    const prev = ponytailLevel;
     setPonytailLevel(level);
-    patchSetting({ ponytailLevel: level });
+    if (!(await patchSetting({ ponytailLevel: level }))) setPonytailLevel(prev);
   };
 
   const handleWritingPluginEnabled = async (key, value) => {
@@ -182,13 +203,10 @@ export default function TokenSaverClient() {
     }
   };
 
-  const handleCustomPromptEnabled = (value) => {
-    setCustomPromptEnabled(value);
-    patchSetting({ customPromptEnabled: value });
-  };
-
-  const handleCustomPromptBlur = () => {
-    patchSetting({ customPrompt });
+  const handleReaAllowEnabled = async (value) => {
+    const prev = reaAllowEnabled;
+    setReaAllowEnabled(value);
+    if (!(await patchSetting({ reaAllowEnabled: value }))) setReaAllowEnabled(prev);
   };
 
   const togglePendingExtra = (extra) => {
@@ -203,7 +221,7 @@ export default function TokenSaverClient() {
     if (pendingExtras.length === 0) return;
     if (pendingExtras.includes("ml")) {
       setExtrasConfirm({
-        title: "Install [ml]",
+        title: `${translate("Install")} [ml]`,
         message: "[ml] downloads ~1 GB (torch + huggingface-hub). Continue?",
         confirmText: "Install",
         variant: "primary",
@@ -216,17 +234,20 @@ export default function TokenSaverClient() {
 
   const handleRemoveExtra = (extra) => {
     setExtrasConfirm({
-      title: `Remove [${extra}]`,
-      message: `Remove [${extra}] and its packages?`,
+      title: `${translate("Remove")} [${extra}]`,
+      message: `${translate("Remove")} [${extra}] ${translate("and its packages?")}`,
       confirmText: "Remove",
       variant: "danger",
       onConfirm: () => removeExtraConfirmed(extra),
     });
   };
 
-  const updateGuard = (key, value) => {
-    setGuards((prev) => ({ ...prev, [key]: value }));
-    patchSetting({ [`${key}Enabled`]: value });
+  const updateGuard = async (key, value) => {
+    const prev = guards[key];
+    setGuards((current) => ({ ...current, [key]: value }));
+    if (!(await patchSetting({ [`${key}Enabled`]: value }))) {
+      setGuards((current) => ({ ...current, [key]: prev }));
+    }
   };
 
   const handleHeadroomTimeoutBlur = () => {
@@ -258,8 +279,8 @@ export default function TokenSaverClient() {
           steEnabled: data.steEnabled !== false,
           actionFirstEnabled: data.actionFirstEnabled !== false,
         });
-        setCustomPromptEnabled(!!data.customPromptEnabled);
-        setCustomPrompt(data.customPrompt || "");
+        setPromptSettings({ enabled: !!data.customPromptEnabled, ...(data.customPromptConfig || { active: "", presets: [] }) });
+        setReaAllowEnabled(!!data.reaAllowEnabled);
         setPxpipeEnabled(!!data.pxpipeEnabled);
         if (typeof data.pxpipeMinChars === "number") setPxpipeMinChars(data.pxpipeMinChars);
         setGuards({
@@ -267,6 +288,7 @@ export default function TokenSaverClient() {
           circuitBreaker: data.circuitBreakerEnabled !== false,
           semaphore: data.semaphoreEnabled !== false,
         });
+        setSettingsLoaded(true);
         refreshHeadroomStatus();
         refreshPxpipeStatus().then(runPxpipeHealth);
       } catch (error) {
@@ -315,6 +337,14 @@ export default function TokenSaverClient() {
 
   return (
     <div className="space-y-6 p-6">
+      {settingsError && (
+        <div role="alert" className="flex items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-600 dark:text-red-400">
+          <span>{settingsError}</span>
+          <button type="button" onClick={() => setSettingsError("")} aria-label="Dismiss error" className="text-xs underline">
+            Dismiss
+          </button>
+        </div>
+      )}
       <TokenSaverSettings
         rtkEnabled={rtkEnabled}
         handleRtkEnabled={handleRtkEnabled}
@@ -354,11 +384,10 @@ export default function TokenSaverClient() {
         writingPluginSaving={writingPluginSaving}
         writingPluginErrors={writingPluginErrors}
         handleWritingPluginEnabled={handleWritingPluginEnabled}
-        customPromptEnabled={customPromptEnabled}
-        customPrompt={customPrompt}
-        setCustomPrompt={setCustomPrompt}
-        handleCustomPromptEnabled={handleCustomPromptEnabled}
-        handleCustomPromptBlur={handleCustomPromptBlur}
+        promptSettings={promptSettings}
+        setPromptSettings={setPromptSettings}
+        reaAllowEnabled={reaAllowEnabled}
+        handleReaAllowEnabled={handleReaAllowEnabled}
         pxpipeChipClass={pxpipeChipClass}
         pxpipeStatusLabel={pxpipeStatusLabel}
         setShowPxpipeModal={setShowPxpipeModal}
@@ -521,6 +550,10 @@ export default function TokenSaverClient() {
                   {copied ? "Copied" : "Copy"}
                 </Button>
               </div>
+              <p className="text-sm text-text-muted">
+                If pip reports an externally managed Python environment, install with{" "}
+                <code>{`pipx install "headroom-ai[proxy]"`}</code>.
+              </p>
             </div>
           )}
           {headroomActionError && (

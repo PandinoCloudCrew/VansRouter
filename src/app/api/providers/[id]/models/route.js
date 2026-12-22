@@ -15,6 +15,29 @@ import { getKimchiUserAgent } from "open-sse/utils/kimchiUserAgent.js";
 import { ANTHROPIC_API_VERSION } from "open-sse/providers/shared.js";
 import { NOUS_MODELS_URL, normalizeNousModels } from "open-sse/services/nous.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
+import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
+import { resolveClinepassModels } from "open-sse/services/clinepassModels.js";
+import { resolveZedModels } from "open-sse/shared/zedAuth.js";
+import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
+import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
+
+const withModelCapabilities = (provider, models) => {
+  if (!Array.isArray(models)) return [];
+  return models.map((model) => {
+    const id = model?.id || model?.slug || model?.model;
+    if (!id) return model;
+    const caps = getCapabilitiesForModel(provider, id);
+    const levels = getThinkingLevels(provider, id);
+    return {
+      ...model,
+      contextLength: model.contextLength ?? caps.contextWindow,
+      ...(provider === "minimax" ? { maxOutputTokens: model.maxOutputTokens ?? caps.maxOutput } : {}),
+      isVL: model.isVL ?? caps.vision,
+      isReasoning: model.isReasoning ?? caps.reasoning,
+      ...(Array.isArray(levels) && levels.length > 0 ? { thinking_levels: levels } : {}),
+    };
+  });
+};
 import clineProvider from "open-sse/providers/registry/cline.js";
 import cursorProvider from "open-sse/providers/registry/cursor.js";
 import antigravityProvider from "open-sse/providers/registry/antigravity.js";
@@ -228,6 +251,18 @@ const PROVIDER_MODELS_CONFIG = {
       errorLabel: "Failed to fetch Antigravity models"
     })
   },
+  minimax: {
+    customResolver: async (conn) => (await resolveMiniMaxModels(conn, fetch, "minimax")) ?? {
+      models: getStaticProviderModels("minimax"),
+      warning: "MiniMax returned no live models; falling back to static catalog.",
+    },
+  },
+  "minimax-cn": {
+    customResolver: async (conn) => (await resolveMiniMaxModels(conn, fetch, "minimax-cn")) ?? {
+      models: getStaticProviderModels("minimax-cn"),
+      warning: "MiniMax CN returned no live models; falling back to static catalog.",
+    },
+  },
   github: {
     url: "https://api.githubcopilot.com/models",
     method: "GET",
@@ -364,6 +399,39 @@ const PROVIDER_MODELS_CONFIG = {
         models: getStaticProviderModels(clineProvider.alias),
         warning: "Failed to fetch Cline models; falling back to static catalog.",
       };
+    },
+  },
+  clinepass: {
+    customResolver: async (connection) => {
+      const result = await resolveClinepassModels({
+        accessToken: connection.accessToken,
+        apiKey: connection.apiKey,
+      });
+      if (result?.models?.length) return { models: result.models };
+      return {
+        models: getStaticProviderModels("clinepass"),
+        warning: "ClinePass returned no live models; falling back to static catalog.",
+      };
+    },
+  },
+  zed: {
+    customResolver: async (connection) => {
+      try {
+        const result = await resolveZedModels({
+          accessToken: connection.accessToken,
+          providerSpecificData: connection.providerSpecificData || {},
+        });
+        if (result?.models?.length) return { models: result.models };
+        return {
+          models: getStaticProviderModels("zed"),
+          warning: "Zed returned no live models; falling back to static catalog.",
+        };
+      } catch (error) {
+        return {
+          models: getStaticProviderModels("zed"),
+          warning: `Failed to fetch Zed models: ${error.message}`,
+        };
+      }
     },
   },
   cursor: {
@@ -645,7 +713,7 @@ export async function GET(request, { params }) {
       return NextResponse.json({
         provider: connection.provider,
         connectionId: connection.id,
-        models: result.models,
+        models: withModelCapabilities(connection.provider, result.models),
         ...(result.warning ? { warning: result.warning } : {})
       });
     }
@@ -662,7 +730,8 @@ export async function GET(request, { params }) {
       url = resolveQwenModelsUrl(connection);
     }
     if (config.authQuery) {
-      url += `?${config.authQuery}=${token}`;
+      const sep = url.includes("?") ? "&" : "?";
+      url += `${sep}${encodeURIComponent(config.authQuery)}=${encodeURIComponent(token)}`;
     }
 
     // Build headers
@@ -699,7 +768,7 @@ export async function GET(request, { params }) {
     return NextResponse.json({
       provider: connection.provider,
       connectionId: connection.id,
-      models
+      models: withModelCapabilities(connection.provider, models)
     });
   } catch (error) {
     console.log("Error fetching provider models:", error);

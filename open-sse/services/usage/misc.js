@@ -224,7 +224,7 @@ export async function getOllamaUsage(apiKey, providerSpecificData, proxyOptions 
     if (Object.keys(quotas).length === 0) {
       return {
         plan,
-        message: "Ollama Cloud connected. No usage limits reported.",
+        message: "Ollama Cloud did not report quota data for this connection.",
         quotas: {},
       };
     }
@@ -319,13 +319,14 @@ export async function getVercelAiGatewayUsage(apiKey, proxyOptions = null) {
   }
 }
 
-export async function getQoderUsage(accessToken, proxyOptions = null) {
+export async function getQoderUsage(accessToken, proxyOptions = null, provider = "qoder") {
   if (!accessToken) {
     return { message: "Qoder usage unavailable: no access token" };
   }
+  const usageUrl = provider === "qoder-cn" ? U("qoder-cn").url : U("qoder").url;
   try {
     const response = await proxyAwareFetch(
-      U("qoder").url,
+      usageUrl,
       {
         method: "GET",
         headers: {

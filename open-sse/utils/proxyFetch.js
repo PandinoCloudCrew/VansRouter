@@ -176,7 +176,7 @@ function normalizeProxyUrl(proxyUrl) {
   }
 }
 
-function resolveConnectionProxyUrl(targetUrl, proxyOptions) {
+export function resolveConnectionProxyUrl(targetUrl, proxyOptions) {
   const enabled = proxyOptions?.enabled === true || proxyOptions?.connectionProxyEnabled === true;
   if (!enabled) return null;
 
@@ -189,10 +189,9 @@ function resolveConnectionProxyUrl(targetUrl, proxyOptions) {
   return normalizeProxyUrl(proxyUrlRaw);
 }
 
-// ISP DPI (VN → api.anthropic.com) RSTs Node's default TLS ClientHello curve
-// list; a single curve rewrites the fingerprint enough to pass. Empirically:
-// default agent = ECONNRESET 100%, X25519 = through 100%.
-const TLS_ECDH_CURVE = process.env.NINEROUTER_TLS_ECDH_CURVE || "X25519";
+// Node 22 / OpenSSL 3.6 sends the PQ-hybrid X25519MLKEM768 group by default,
+// which some ISP DPI resets; classical groups pass, with NIST fallbacks for older servers.
+const TLS_ECDH_CURVE = process.env.NINEROUTER_TLS_ECDH_CURVE || "X25519:P-256:P-384";
 
 // autoSelectFamilyAttemptTimeout = happy eyeballs (RFC 8305): race both address
 // families, fall over in 250ms — replaces the old global ipv4first flag, which fixed
@@ -205,7 +204,10 @@ function buildConnectOptions(insecure) {
 
 function evictOldest(cacheMap) {
   if (cacheMap.size >= MEMORY_CONFIG.proxyDispatchersMaxSize) {
-    cacheMap.delete(cacheMap.keys().next().value);
+    const oldest = cacheMap.keys().next().value;
+    const evicted = cacheMap.get(oldest);
+    cacheMap.delete(oldest);
+    evicted?.destroy?.();
   }
 }
 
@@ -259,12 +261,13 @@ async function getDispatcher(proxyUrl, insecure = false, forceFreshSocket = fals
     return forceFreshSocket ? getFreshRetryDispatcher(insecure) : getDirectDispatcher(insecure);
   }
 
-  // A fresh-socket retry must create a new ProxyAgent: reusing the pooled key
-  // would hand back the same poisoned tunnel the retry is trying to escape.
-  const baseKey = `${normalized}::${insecure ? "insecure" : "secure"}`;
-  const key = forceFreshSocket
-    ? `${baseKey}::fresh-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    : baseKey;
+  // Same keep-alive cap as the direct agent: an idle CONNECT tunnel that the proxy or its
+  // upstream dropped without a TCP RST must not be reused. forceFreshSocket gets its own
+  // no-keep-alive dispatcher so a retry never lands on the poisoned pooled tunnel.
+  const { keepAliveTimeout, keepAliveMaxTimeout } = forceFreshSocket
+    ? { keepAliveTimeout: FRESH_RETRY_KEEPALIVE_TIMEOUT_MS, keepAliveMaxTimeout: FRESH_RETRY_KEEPALIVE_TIMEOUT_MS }
+    : resolveKeepAliveTimeouts();
+  const key = `${normalized}::${insecure ? "insecure" : "secure"}::${keepAliveTimeout}::${keepAliveMaxTimeout}`;
   if (!proxyDispatchers.has(key)) {
     // Evict oldest entry if max size reached
     if (proxyDispatchers.size >= MEMORY_CONFIG.proxyDispatchersMaxSize) {
@@ -278,6 +281,8 @@ async function getDispatcher(proxyUrl, insecure = false, forceFreshSocket = fals
       uri: normalized,
       connect: EYEBALLS_CONNECT,
       requestTls: { ecdhCurve: TLS_ECDH_CURVE, ...(insecure ? { rejectUnauthorized: false } : {}) },
+      keepAliveTimeout,
+      keepAliveMaxTimeout,
     });
     proxyDispatchers.set(key, dispatcher);
   }
@@ -321,7 +326,6 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
     const replayableMethod = replayMethod === "GET" || replayMethod === "HEAD";
     if (
       replayableMethod
-      && !proxyUrl
       && !forceFreshSocket
       && !options.directFetch
       && !options.signal?.aborted
@@ -336,6 +340,13 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
   }
 }
 
+function normalizeHeadersObject(headers) {
+  if (!headers) return {};
+  if (headers instanceof Headers) return Object.fromEntries(headers.entries());
+  if (Array.isArray(headers)) return Object.fromEntries(headers);
+  return { ...headers };
+}
+
 /**
  * Create HTTPS request with manual socket connection (bypass DNS)
  */
@@ -345,9 +356,31 @@ async function createBypassRequest(parsedUrl, realIP, options) {
   // CJS modules expose exports via .default in ESM dynamic import context
   const https = httpsModule.default ?? httpsModule;
   const net = netModule.default ?? netModule;
+  const signal = options?.signal;
 
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? Object.assign(new Error("The operation was aborted"), { name: "AbortError" }));
+      return;
+    }
+
     const socket = new net.Socket();
+    let req = null;
+    let settled = false;
+    const cleanup = () => { signal?.removeEventListener("abort", onAbort); };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const onAbort = () => {
+      const err = signal.reason ?? Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+      if (req) req.destroy(err);
+      else socket.destroy(err);
+      fail(err);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     socket.connect(HTTPS_PORT, realIP, () => {
       const reqOptions = {
@@ -362,12 +395,16 @@ async function createBypassRequest(parsedUrl, realIP, options) {
         path: parsedUrl.pathname + parsedUrl.search,
         method: options.method || "POST",
         headers: {
-          ...options.headers,
+          ...normalizeHeadersObject(options.headers),
           Host: parsedUrl.hostname,
         },
       };
 
-      const req = https.request(reqOptions, (res) => {
+      req = https.request(reqOptions, (res) => {
+        if (settled) { res.destroy(); return; }
+        settled = true;
+        res.once("close", cleanup);
+        res.once("end", cleanup);
         const response = {
           ok: res.statusCode >= HTTP_SUCCESS_MIN && res.statusCode < HTTP_SUCCESS_MAX,
           status: res.statusCode,
@@ -384,14 +421,14 @@ async function createBypassRequest(parsedUrl, realIP, options) {
         resolve(response);
       });
 
-      req.on("error", reject);
+      req.on("error", fail);
       if (options.body) {
         req.write(typeof options.body === "string" ? options.body : JSON.stringify(options.body));
       }
       req.end();
     });
 
-    socket.on("error", reject);
+    socket.on("error", fail);
   });
 }
 

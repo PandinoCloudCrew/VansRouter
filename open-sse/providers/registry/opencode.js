@@ -1,3 +1,14 @@
+// Chat LLM IDs only; jev-1.13-free is kind: "systemone" and lives in models[].
+export const OPENCODE_FREE_MODEL_IDS = new Set([
+  "beam-free",
+  "mimo-v2.6-flash-free",
+  "nemotron-3.5-super-vl-free",
+  "deepseek-v4.1-flash-free",
+  "glm-5.3-flash-free",
+  "nemotron-3.5-lightning-free",
+  "minimax-m3.1-flash-free",
+]);
+
 export default {
   id: "opencode",
   priority: 40,
@@ -26,14 +37,6 @@ export default {
     // The OpenCode gateway accepts only inline base64 images.
     quirks: { requiresInlineImages: true },
     reasoningInject: { scope: "all" },
-  },
-  serviceKinds: ["llm", "systemone"],
-  systemoneConfig: {
-    baseUrl: "https://opencode.ai/zen/v1/systemone",
-    headers: {
-      "x-opencode-client": "cli",
-      "User-Agent": "opencode/latest/2.0.29/cli",
-    },
   },
   models: [
     { id: "beam-free", name: "Beam Free" },

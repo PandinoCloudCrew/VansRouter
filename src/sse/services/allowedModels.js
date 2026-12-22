@@ -1,5 +1,6 @@
 import { resolveOpenAIModels } from "open-sse/services/openaiModels.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
+import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind } from "@/shared/constants/models";
 import {
@@ -29,23 +30,15 @@ import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
+import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 import { aggregateComboCapabilities } from "open-sse/services/combo.js";
 import { guardedFetch } from "@/shared/utils/ssrfGuard.js";
 import { ANTHROPIC_API_VERSION } from "open-sse/providers/shared.js";
+import { OPENCODE_FREE_MODEL_IDS } from "open-sse/providers/registry/opencode.js";
 
 const UPSTREAM_CONNECTION_RE = /[-_][0-9a-f]{8,}$/i;
 const LLM_KIND = "llm";
 const ALL_KINDS = [LLM_KIND, "tts", "embedding", "image", "imageToText", "stt", "video", "webSearch", "webFetch", "systemone"];
-const OPENCODE_FREE_MODEL_IDS = new Set([
-  "beam-free",
-
-  "mimo-v2.6-flash-free",
-  "nemotron-3.5-super-vl-free",
-  "deepseek-v4.1-flash-free",
-  "glm-5.3-flash-free",
-  "nemotron-3.5-lightning-free",
-  "minimax-m3.1-flash-free",
-]);
 
 const MODEL_TYPE_TO_KIND = {
   image: "image",
@@ -72,6 +65,8 @@ export async function resolveOpenAIConnectionModels(conn) {
 const LIVE_MODEL_RESOLVERS = {
   codex: resolveOpenAIConnectionModels,
   openai: resolveOpenAIConnectionModels,
+  minimax: (conn) => resolveMiniMaxModels(conn, fetch, "minimax"),
+  "minimax-cn": (conn) => resolveMiniMaxModels(conn, fetch, "minimax-cn"),
   // CommandCode's catalog is public and account-independent; the connection only
   // has to exist and be active.
   commandcode: async () => {
@@ -264,7 +259,8 @@ function comboSeatCapabilities(seat) {
   const slash = seat.indexOf("/");
   if (slash <= 0) return null;
   const alias = seat.slice(0, slash);
-  return getCapabilitiesForModel(ALIAS_TO_PROVIDER_ID[alias] || alias, seat.slice(slash + 1));
+  const modelId = seat.slice(slash + 1).replace(/\([^()]+\)\s*$/, "");
+  return getCapabilitiesForModel(ALIAS_TO_PROVIDER_ID[alias] || alias, modelId);
 }
 
 // Nested combo names are valid seats — the model selector exposes them and
@@ -321,16 +317,15 @@ export async function fetchModelsFetcherIds(providerId, providerInfo) {
     return _modelsFetcherCache[providerId];
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
     const response = await fetch(fetcher.url, {
       method: "GET",
       headers: { "Content-Type": "application/json" },
       cache: "no-store",
       signal: controller.signal,
     });
-    clearTimeout(timeoutId);
     if (!response.ok) {
       return _modelsFetcherCacheExpiry[providerId] > now ? _modelsFetcherCache[providerId] : [];
     }
@@ -378,6 +373,8 @@ export async function fetchModelsFetcherIds(providerId, providerInfo) {
     return result;
   } catch {
     return _modelsFetcherCache[providerId] || [];
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -419,16 +416,15 @@ async function fetchCompatibleModelIds(connection) {
     return [];
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 5000);
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
     const response = await guardedFetch(url, {
       method: "GET",
       headers,
       cache: "no-store",
       signal: controller.signal,
     });
-    clearTimeout(timeoutId);
     if (!response.ok) return [];
     const data = await response.json();
     const rawModels = Array.isArray(data) ? data : (data?.data || data?.models || data?.results || []);
@@ -445,6 +441,8 @@ async function fetchCompatibleModelIds(connection) {
     return result;
   } catch {
     return _compatibleModelsCache.get(cacheKey)?.ids || [];
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -480,6 +478,7 @@ async function loadDbData() {
 
 async function buildAllModelEntries(kindFilter, combos, customModels, modelAliases, isDisabled, activeConnectionByProvider, dbAvailable, options = {}) {
   const skipDynamicFetch = options.skipDynamicFetch === true;
+  const allConnections = Array.isArray(options.connections) ? options.connections : [];
   kindFilter = new Set(kindFilter);
   const entries = [];
 
@@ -548,7 +547,7 @@ async function buildAllModelEntries(kindFilter, combos, customModels, modelAlias
     );
     const connResults = await Promise.allSettled(
       activeProviders.map(([providerId, conn]) =>
-        buildConnectedProviderIds(providerId, conn, kindFilter, customModels, modelAliases, isDisabled, skipDynamicFetch)
+        buildConnectedProviderIds(providerId, conn, kindFilter, customModels, modelAliases, isDisabled, skipDynamicFetch, allConnections)
       )
     );
     for (const res of connResults) {
@@ -579,7 +578,7 @@ async function buildAllModelEntries(kindFilter, combos, customModels, modelAlias
   return entries;
 }
 
-async function buildConnectedProviderIds(providerId, conn, kindFilter, customModels, modelAliases, isDisabled, skipDynamicFetch = false) {
+async function buildConnectedProviderIds(providerId, conn, kindFilter, customModels, modelAliases, isDisabled, skipDynamicFetch = false, allConnections = []) {
   const entries = [];
   const staticAlias = PROVIDER_ID_TO_ALIAS[providerId] || providerId;
   const outputAlias = (
@@ -588,7 +587,13 @@ async function buildConnectedProviderIds(providerId, conn, kindFilter, customMod
     || staticAlias
   ).trim();
   const providerModels = PROVIDER_MODELS[staticAlias] || [];
-  const enabledModels = conn?.providerSpecificData?.enabledModels;
+  let enabledModels = conn?.providerSpecificData?.enabledModels;
+  if (providerId === "azure") {
+    const pooledModels = allConnections
+      .filter((connection) => connection.provider === providerId)
+      .flatMap((connection) => getAzureDeploymentPool(connection.providerSpecificData));
+    enabledModels = [...(Array.isArray(enabledModels) ? enabledModels : []), ...pooledModels];
+  }
   const hasExplicitEnabledModels = Array.isArray(enabledModels) && enabledModels.length > 0;
   const isCompatibleProvider =
     isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId);
@@ -692,7 +697,7 @@ async function buildConnectedProviderIds(providerId, conn, kindFilter, customMod
 
   const mergedModelIds = Array.from(new Set([...modelIds, ...customModelIds, ...aliasModelIds]));
   for (const modelId of mergedModelIds) {
-    if (providerInfo?.modelsFetcher?.type === "opencode-free" && !OPENCODE_FREE_MODEL_IDS.has(modelId)) continue;
+    if (providerInfo?.modelsFetcher?.type === "opencode-free" && !OPENCODE_FREE_MODEL_IDS.has(modelId) && staticModelKindById.get(modelId) !== "systemone") continue;
     const customKind = customModelKindById.get(modelId);
     const kind = staticModelKindById.get(modelId) || customKind || inferKindFromUnknownModelId(modelId);
     const allowAsLlm = kind === "imageToText" && kindFilter.has(LLM_KIND);
@@ -707,7 +712,7 @@ async function buildConnectedProviderIds(providerId, conn, kindFilter, customMod
 
     const caps = liveCapabilitiesById.get(modelId)
       || capabilitiesFromServiceKind(customKind || liveKind)
-      || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId) : null);
+      || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId, outputAlias) : null);
     if (caps) entry.capabilities = caps;
 
     entries.push(entry);
@@ -758,7 +763,7 @@ async function buildFreeProviderIds(providerId, providerInfo, kindFilter, custom
     ? aliasModelIds.filter((id) => OPENCODE_FREE_MODEL_IDS.has(id))
     : aliasModelIds;
   const safeStaticIds = isOpenCodeFree
-    ? modelIds.filter((id) => OPENCODE_FREE_MODEL_IDS.has(id))
+    ? modelIds.filter((id) => OPENCODE_FREE_MODEL_IDS.has(id) || staticModelKindById.get(id) === "systemone")
     : modelIds;
   const safeCustomModelIds = isOpenCodeFree
     ? customModelIds.filter((id) => OPENCODE_FREE_MODEL_IDS.has(id))
@@ -789,8 +794,8 @@ export async function buildModelsList(kindFilter, options = {}) {
     return cached.models;
   }
 
-  const { combos, customModels, modelAliases, isDisabled, activeConnectionByProvider, dbAvailable } = await loadDbData();
-  let entries = await buildAllModelEntries(kindFilter, combos, customModels, modelAliases, isDisabled, activeConnectionByProvider, dbAvailable, options);
+  const { connections, combos, customModels, modelAliases, isDisabled, activeConnectionByProvider, dbAvailable } = await loadDbData();
+  let entries = await buildAllModelEntries(kindFilter, combos, customModels, modelAliases, isDisabled, activeConnectionByProvider, dbAvailable, { ...options, connections });
 
   const seen = new Set();
   const dedupedModels = [];
@@ -822,7 +827,7 @@ export async function buildModelsList(kindFilter, options = {}) {
     const cachedDbModels = await getCachedProviderModels();
     if (cachedDbModels.length > 0) {
       for (const model of cachedDbModels) {
-        if (model.id?.startsWith("oc/") && !OPENCODE_FREE_MODEL_IDS.has(model.id.slice(3))) continue;
+        if (model.id?.startsWith("oc/") && !OPENCODE_FREE_MODEL_IDS.has(model.id.slice(3)) && model.kind !== "systemone") continue;
         if (!seen.has(model.id)) {
           seen.add(model.id);
           dedupedModels.push(model);
@@ -851,8 +856,8 @@ async function getAllowedModelIds() {
   const now = Date.now();
   if (_allowedCache && now < _allowedCacheExpiry) return _allowedCache;
 
-  const { combos, customModels, modelAliases, isDisabled, activeConnectionByProvider, dbAvailable } = await loadDbData();
-  const entries = await buildAllModelEntries(ALL_KINDS, combos, customModels, modelAliases, isDisabled, activeConnectionByProvider, dbAvailable);
+  const { connections, combos, customModels, modelAliases, isDisabled, activeConnectionByProvider, dbAvailable } = await loadDbData();
+  const entries = await buildAllModelEntries(ALL_KINDS, combos, customModels, modelAliases, isDisabled, activeConnectionByProvider, dbAvailable, { connections });
 
   const allIds = new Set();
   for (const entry of entries) {

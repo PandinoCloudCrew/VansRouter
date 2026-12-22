@@ -3,6 +3,10 @@ import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { testProxyUrl } from "@/lib/network/proxyTest";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider, AI_PROVIDERS } from "@/shared/constants/providers";
 import { getDefaultModel } from "open-sse/config/providerModels.js";
+import { probeDesearchApiKey } from "open-sse/services/desearch.js";
+import { createKimiApiKeyProbe, isKimiApiKeyAccepted } from "open-sse/services/kimi.js";
+import { ANTIGRAVITY_IDE_USER_AGENT } from "open-sse/providers/shared.js";
+import { buildKiroIdentityHeaders } from "open-sse/shared/kiroIdentity.js";
 import { probeBedrockCredentials } from "open-sse/executors/bedrock.js";
 import { resolveOllamaLocalHost, PROVIDERS } from "open-sse/config/providers.js";
 import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
@@ -27,6 +31,9 @@ import {
 } from "@/lib/oauth/constants/oauth";
 import { buildClineHeaders } from "@/shared/utils/clineAuth";
 import { OAUTH_TEST_CONFIG } from "./oauthTestConfig.js";
+import { probeRegistryProvider } from "./probeRegistryProvider.js";
+
+export { probeRegistryProvider };
 
 /**
  * Classify an OAuth probe response as success / soft-success / hard-fail.
@@ -37,7 +44,8 @@ import { OAUTH_TEST_CONFIG } from "./oauthTestConfig.js";
 export function classifyOAuthProbeResult(res, config, bodyText = "") {
   if (!res) return { valid: false, error: "No response", soft: false };
   const status = res.status;
-  const accepted = res.ok || (config?.acceptStatuses && config.acceptStatuses.includes(status));
+  const bodyAccepted = !config?.acceptBodyPattern || config.acceptBodyPattern.test(bodyText || "");
+  const accepted = res.ok || (config?.acceptStatuses && config.acceptStatuses.includes(status) && bodyAccepted);
   if (!accepted) {
     if (status === 401) return { valid: false, error: "Token invalid or revoked", soft: false };
     if (status === 403) return { valid: false, error: "Access denied", soft: false };
@@ -93,7 +101,7 @@ function parseProviderErrorMessage(bodyText, fallback) {
 
 async function probeCloudCodeAssistAccess(connection, accessToken, effectiveProxy = null) {
   const userAgent = connection.provider === "antigravity"
-    ? "google-api-nodejs-client/9.15.1 vscode-antigravity/1.107.0"
+    ? (ANTIGRAVITY_CONFIG.loadCodeAssistUserAgent || ANTIGRAVITY_IDE_USER_AGENT)
     : "google-api-nodejs-client/9.15.1 gemini-cli/0.34.0";
 
   const res = await fetchWithConnectionProxy(CLOUD_CODE_ASSIST_TEST_URL, {
@@ -139,7 +147,9 @@ async function refreshOAuthToken(connection) {
       return { accessToken: data.access_token, expiresIn: data.expires_in, refreshToken: data.refresh_token || refreshToken };
     }
 
-    if (provider === "codex" || provider === "grok-cli" || provider === "xai" || provider === "nous"
+    if (provider === "codex" || provider === "chatgpt" || provider === "qwen"
+      || provider === "google-ai-plan" || provider === "grok-cli" || provider === "xai" || provider === "nous"
+      || provider === "opencode-go" || provider === "opencode-zen"
       || provider === "minimax-code" || provider === "minimax-code-global") {
       return await refreshProviderCredentials(provider, connection, console);
     }
@@ -179,7 +189,7 @@ async function refreshOAuthToken(connection) {
       }
       const response = await fetch(KIRO_CONFIG.socialRefreshUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": "kiro-cli/1.0.0" },
+        headers: { "Content-Type": "application/json", ...buildKiroIdentityHeaders({ refreshToken }) },
         body: JSON.stringify({ refreshToken }),
       });
       if (!response.ok) return null;
@@ -319,10 +329,12 @@ export async function testOAuthConnection(connection, effectiveProxy = null) {
   }
 
   try {
-    const testUrl = config.buildUrl ? config.buildUrl(accessToken) : config.url;
-    const headers = config.noAuth
-      ? { ...config.extraHeaders }
-      : { [config.authHeader]: `${config.authPrefix}${accessToken}`, ...config.extraHeaders };
+    const testUrl = config.buildUrl ? config.buildUrl(accessToken, connection) : config.url;
+    const headers = config.buildHeaders
+      ? config.buildHeaders(accessToken, connection)
+      : config.noAuth
+        ? { ...config.extraHeaders }
+        : { [config.authHeader]: `${config.authPrefix}${accessToken}`, ...config.extraHeaders };
     const fetchOpts = { method: config.method, headers };
     if (config.body) fetchOpts.body = config.body;
     const res = await fetchWithConnectionProxy(testUrl, fetchOpts, effectiveProxy);
@@ -344,10 +356,12 @@ export async function testOAuthConnection(connection, effectiveProxy = null) {
       const tokens = await refreshOAuthToken(connection);
       if (tokens) {
         const retryToken = config.useApiKey ? (tokens.apiKey || tokens.accessToken) : tokens.accessToken;
-        const retryUrl = config.buildUrl ? config.buildUrl(retryToken) : testUrl;
-        const retryHeaders = config.noAuth
-          ? { ...config.extraHeaders }
-          : { [config.authHeader]: `${config.authPrefix}${retryToken}`, ...config.extraHeaders };
+        const retryUrl = config.buildUrl ? config.buildUrl(retryToken, connection) : testUrl;
+        const retryHeaders = config.buildHeaders
+          ? config.buildHeaders(retryToken, connection)
+          : config.noAuth
+            ? { ...config.extraHeaders }
+            : { [config.authHeader]: `${config.authPrefix}${retryToken}`, ...config.extraHeaders };
         const retryOpts = { method: config.method, headers: retryHeaders };
         if (config.body) retryOpts.body = config.body;
         const retryRes = await fetchWithConnectionProxy(retryUrl, retryOpts, effectiveProxy);
@@ -435,6 +449,11 @@ async function probeCodebuddyAccessToken(connection, token, effectiveProxy = nul
 }
 
 async function testApiKeyConnection(connection, effectiveProxy = null) {
+  if (connection.provider === "desearch") {
+    return probeDesearchApiKey(connection.apiKey, (url, options) =>
+      fetchWithConnectionProxy(url, options, effectiveProxy)
+    );
+  }
   if (isOpenAICompatibleProvider(connection.provider)) {
     const modelsBase = connection.providerSpecificData?.baseUrl;
     if (!modelsBase) return { valid: false, error: "Missing base URL" };
@@ -621,12 +640,9 @@ async function testApiKeyConnection(connection, effectiveProxy = null) {
         return { valid, error: valid ? null : "Invalid API key" };
       }
       case "kimi": {
-        const res = await fetchWithConnectionProxy("https://api.kimi.com/coding/v1/messages", {
-          method: "POST",
-          headers: { "x-api-key": connection.apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-          body: JSON.stringify({ model: "kimi-latest", max_tokens: 1, messages: [{ role: "user", content: "test" }] }),
-        }, effectiveProxy);
-        const valid = res.status !== 401 && res.status !== 403;
+        const probe = createKimiApiKeyProbe(connection.apiKey);
+        const res = await fetchWithConnectionProxy(probe.url, probe.options, effectiveProxy);
+        const valid = isKimiApiKeyAccepted(res.status);
         return { valid, error: valid ? null : "Invalid API key" };
       }
       case "alicode":
@@ -878,8 +894,12 @@ case "llm7": {
         }, effectiveProxy);
         return { valid: res.ok, error: res.ok ? null : "Invalid API key", refreshed: false };
       }
-      default:
-        return { valid: false, error: "Provider test not supported" };
+      default: {
+        const probed = await probeRegistryProvider(connection.provider, connection.apiKey, {
+          fetchFn: (url, opts) => fetchWithConnectionProxy(url, opts, effectiveProxy),
+        });
+        return probed ?? { valid: false, error: "Provider test not supported" };
+      }
     }
   } catch (err) {
     return { valid: false, error: err.message };

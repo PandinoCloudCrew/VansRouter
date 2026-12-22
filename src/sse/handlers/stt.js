@@ -1,10 +1,10 @@
 import {
-  extractApiKey, isValidApiKey,
+  authorizeModalityRequest,
   getProviderCredentials, markAccountUnavailable, clearAccountError,
-  isProviderAllowed, isKindAllowed, isTrustedInternalRequest,
+  isProviderAllowed,
 } from "../services/auth.js";
 import { isModelAllowed } from "../services/allowedModels.js";
-import { getSettings, getCustomModels } from "@/lib/localDb";
+import { getCustomModels } from "@/lib/localDb";
 import { getModelInfo } from "../services/model.js";
 import { handleSttCore } from "open-sse/handlers/sttCore.js";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
@@ -49,23 +49,11 @@ export async function handleStt(request) {
   const modelStr = formData.get("model");
   log.request("POST", `/v1/audio/transcriptions | ${modelStr}`);
 
-  const settings = await getSettings();
-  let apiKeyInfo = null;
-  const trustedInternal = await isTrustedInternalRequest(request);
-  if (!trustedInternal && settings.requireApiKey) {
-    const apiKey = extractApiKey(request);
-    if (!apiKey) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key");
-    apiKeyInfo = await isValidApiKey(apiKey);
-    if (!apiKeyInfo) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
-  }
+  const auth = await authorizeModalityRequest(request, { kind: "stt", kindLabel: "STT requests", allowInternal: true });
+  if (auth.error) return auth.error;
+  const { apiKeyInfo } = auth;
 
   if (!modelStr) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing model");
-
-  // ACL: check if STT kind is allowed for this API key
-  if (!isKindAllowed(apiKeyInfo, "stt")) {
-    log.warn("AUTH", "STT kind not allowed for API key");
-    return errorResponse(HTTP_STATUS.FORBIDDEN, "STT requests are not allowed for this API key");
-  }
 
   if (!formData.get("file")) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing required field: file");
 
@@ -104,11 +92,14 @@ export async function handleStt(request) {
 
   // Credentialed — fallback loop
   const excludeConnectionIds = new Set();
+  const isXai = provider === "xai";
   let lastError = null;
   let lastStatus = null;
 
   while (true) {
-    let credentials = await getProviderCredentials(provider, excludeConnectionIds, model);
+    let credentials = isXai
+      ? await getProviderCredentials(provider, excludeConnectionIds, model, { authType: "apikey" })
+      : await getProviderCredentials(provider, excludeConnectionIds, model);
 
     if (!credentials || credentials.allRateLimited) {
       if (credentials?.allRateLimited) {
@@ -126,7 +117,7 @@ export async function handleStt(request) {
     try {
       const isCodex = provider === "codex";
       if (isCodex) credentials = await checkAndRefreshToken(provider, credentials);
-      const proxyOptions = isCodex
+      const proxyOptions = (isCodex || isXai)
         ? await resolveConnectionProxyConfig(credentials._connection?.providerSpecificData || credentials.providerSpecificData)
         : undefined;
       const args = { provider, model, formData, credentials, sttConfig: AI_PROVIDERS[provider]?.sttConfig, transport: modelTransport, signal: request.signal, proxyOptions };
@@ -147,6 +138,10 @@ export async function handleStt(request) {
     if (request.signal.aborted) return errorResponse(504, "Transcription cancelled");
     // Bad audio / unsupported parameters are client errors, not broken accounts.
     if (provider === "codex" && [400, 413, 504].includes(result.status)) {
+      return result.response || errorResponse(result.status, result.error);
+    }
+
+    if (isXai && [400, 413, 415, 422, 504].includes(result.status)) {
       return result.response || errorResponse(result.status, result.error);
     }
 

@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { Card, Button, Input, Modal, CardSkeleton, Toggle, ConfirmModal } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { getCurrentLocale, onLocaleChange } from "@/i18n/runtime";
+import { getPreferredLocale } from "@/i18n/preference";
 import {
   WENYAN_LOCALES,
   TUNNEL_BENEFITS,
@@ -20,18 +21,27 @@ import EndpointRow from "./components/EndpointRow";
 import StatusAlert from "./components/StatusAlert";
 import Tooltip from "./components/Tooltip";
 import SecurityWarning from "./components/SecurityWarning";
+import KeyLimitFields, { limitFormFromKey, limitFormError, limitPayloadFromForm } from "./components/KeyLimitFields";
+import { KeyLimitBadge, KeyLimitMeter } from "./components/KeyLimitStatus";
+import { API_KEY_NAME_MAX_LENGTH, API_KEY_NOTE_MAX_LENGTH } from "@/shared/constants/apiKeys.js";
 import { buildProviderList } from "@/shared/utils/aclProviderList";
 export default function APIPageClient() {
   const [keys, setKeys] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
+  const [newKeyNote, setNewKeyNote] = useState("");
+  const [newKeyLimits, setNewKeyLimits] = useState(() => limitFormFromKey(null));
+  const [newKeyError, setNewKeyError] = useState("");
   const [createdKey, setCreatedKey] = useState(null);
   const [confirmState, setConfirmState] = useState(null);
 
   // ACL Edit Modal state
   const [editingKey, setEditingKey] = useState(null); // key object being edited
   const [editName, setEditName] = useState("");
+  const [editNote, setEditNote] = useState("");
+  const [editLimits, setEditLimits] = useState(() => limitFormFromKey(null));
+  const [editError, setEditError] = useState("");
   const [editKinds, setEditKinds] = useState([]); // selected kinds
   const [editProviders, setEditProviders] = useState([]); // selected provider IDs
   const [editCombos, setEditCombos] = useState([]); // selected combo names
@@ -61,6 +71,9 @@ export default function APIPageClient() {
   const [ponytailEnabled, setPonytailEnabled] = useState(false);
   const [ponytailLevel, setPonytailLevel] = useState("full");
   const [locale, setLocale] = useState("en");
+  const [localeHydrated, setLocaleHydrated] = useState(false);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [settingsError, setSettingsError] = useState("");
 
   // Cloudflare Tunnel state
   const [tunnelChecking, setTunnelChecking] = useState(true);
@@ -129,7 +142,8 @@ export default function APIPageClient() {
   // Track app UI locale to gate wenyan caveman levels
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time locale sync on mount; effect is intentional, not a derived value.
-    setLocale(getCurrentLocale());
+    setLocale(getPreferredLocale());
+    setLocaleHydrated(true);
     return onLocaleChange(() => setLocale(getCurrentLocale()));
   }, []);
 
@@ -138,16 +152,17 @@ export default function APIPageClient() {
     ? CAVEMAN_LEVELS
     : CAVEMAN_LEVELS.filter((lvl) => !lvl.wenyan);
 
-  // Reset wenyan level to "ultra" when leaving a Chinese locale
+  // Reset wenyan level to "ultra" when leaving a Chinese locale (only after locale & settings hydrate)
   // eslint-disable-next-line react-hooks/immutability -- patchSetting is declared further down in the file; captured by closure at runtime.
   useEffect(() => {
+    if (!localeHydrated || !settingsLoaded) return;
     const current = CAVEMAN_LEVELS.find((lvl) => lvl.id === cavemanLevel);
     if (current?.wenyan && !isWenyanLocale) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- syncs external UI locale change back into local storage; effect is intentional.
       setCavemanLevel("ultra");
       patchSetting({ cavemanLevel: "ultra" });
     }
-  }, [isWenyanLocale, cavemanLevel]);
+  }, [localeHydrated, settingsLoaded, isWenyanLocale, cavemanLevel]);
 
   const { copied, copy } = useCopyToClipboard();
 
@@ -283,6 +298,7 @@ export default function APIPageClient() {
         setCavemanLevel(data.cavemanLevel || "full");
         setPonytailEnabled(!!data.ponytailEnabled);
         setPonytailLevel(data.ponytailLevel || "full");
+        setSettingsLoaded(true);
       }
       if (statusRes.ok) {
         const data = await statusRes.json();
@@ -346,40 +362,47 @@ export default function APIPageClient() {
   };
 
   const handleRtkEnabled = async (value) => {
-    try {
-      const res = await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rtkEnabled: value }),
-      });
-      if (res.ok) setRtkEnabledState(value);
-    } catch (error) {
-      console.log("Error updating rtkEnabled:", error);
-    }
+    const prev = rtkEnabled;
+    setRtkEnabledState(value);
+    if (!(await patchSetting({ rtkEnabled: value }))) setRtkEnabledState(prev);
   };
 
   const patchSetting = async (patch) => {
     try {
-      await fetch("/api/settings", {
+      const res = await fetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        setSettingsError(data?.error || `Failed to save setting (HTTP ${res.status})`);
+        return false;
+      }
+      setSettingsError("");
+      return true;
     } catch (error) {
-      console.log("Error updating setting:", error);
+      setSettingsError(error?.message || "Failed to save setting");
+      return false;
     }
   };
 
-  const handleCavemanEnabled = (value) => {
+  const handleCavemanEnabled = async (value) => {
+    const prev = cavemanEnabled;
     setCavemanEnabled(value);
-    patchSetting({ cavemanEnabled: value });
+    if (!(await patchSetting({ cavemanEnabled: value }))) setCavemanEnabled(prev);
   };
 
-  const handleHeadroomEnabled = (value) => {
+  const handleHeadroomEnabled = async (value) => {
+    const prevEnabled = headroomEnabled;
+    const prevUrl = headroomUrl;
     const nextUrl = headroomUrl.trim() || "http://localhost:8787";
     setHeadroomUrl(nextUrl);
     setHeadroomEnabled(value);
-    patchSetting({ headroomEnabled: value, headroomUrl: nextUrl });
+    if (!(await patchSetting({ headroomEnabled: value, headroomUrl: nextUrl }))) {
+      setHeadroomEnabled(prevEnabled);
+      setHeadroomUrl(prevUrl);
+    }
   };
 
   const handleHeadroomUrlBlur = async () => {
@@ -389,9 +412,12 @@ export default function APIPageClient() {
     refreshHeadroomStatus();
   };
 
-  const handleHeadroomCompressUserMessages = (value) => {
+  const handleHeadroomCompressUserMessages = async (value) => {
+    const prev = headroomCompressUserMessages;
     setHeadroomCompressUserMessages(value);
-    patchSetting({ headroomCompressUserMessages: value });
+    if (!(await patchSetting({ headroomCompressUserMessages: value }))) {
+      setHeadroomCompressUserMessages(prev);
+    }
   };
 
   const refreshHeadroomStatus = useCallback(async () => {
@@ -430,19 +456,22 @@ export default function APIPageClient() {
     }
   }, [refreshHeadroomStatus]);
 
-  const handleCavemanLevel = (level) => {
+  const handleCavemanLevel = async (level) => {
+    const prev = cavemanLevel;
     setCavemanLevel(level);
-    patchSetting({ cavemanLevel: level });
+    if (!(await patchSetting({ cavemanLevel: level }))) setCavemanLevel(prev);
   };
 
-  const handlePonytailEnabled = (value) => {
+  const handlePonytailEnabled = async (value) => {
+    const prev = ponytailEnabled;
     setPonytailEnabled(value);
-    patchSetting({ ponytailEnabled: value });
+    if (!(await patchSetting({ ponytailEnabled: value }))) setPonytailEnabled(prev);
   };
 
-  const handlePonytailLevel = (level) => {
+  const handlePonytailLevel = async (level) => {
+    const prev = ponytailLevel;
     setPonytailLevel(level);
-    patchSetting({ ponytailLevel: level });
+    if (!(await patchSetting({ ponytailLevel: level }))) setPonytailLevel(prev);
   };
 
   // ── ACL Edit Key handlers ──────────────────────────────────────────
@@ -455,6 +484,9 @@ export default function APIPageClient() {
   const handleOpenEditKey = async (key) => {
     setEditingKey(key);
     setEditName(key.name || "");
+    setEditNote(key.note || "");
+    setEditLimits(limitFormFromKey(key));
+    setEditError("");
     const ap = key.allowedProviders;
     const ac = key.allowedCombos;
     const ak = key.allowedKinds;
@@ -489,26 +521,42 @@ export default function APIPageClient() {
 
   const handleSaveEditKey = async () => {
     if (!editingKey) return;
+    const trimmedName = editName.trim();
+    if (!trimmedName) {
+      setEditError("Name is required");
+      return;
+    }
+    const limErr = limitFormError(editLimits);
+    if (limErr) {
+      setEditError(limErr);
+      return;
+    }
+    setEditError("");
     setEditSaving(true);
     try {
       const body = {
-        name: editName.trim() || editingKey.name || "",
+        name: trimmedName,
+        note: editNote.trim() || null,
         allowedProviders: editProvidersAll ? null : editProviders,
         allowedCombos: editCombosAll ? null : editCombos,
         allowedKinds: editKindsAll ? null : editKinds,
+        ...limitPayloadFromForm(editLimits),
       };
       const res = await fetch(`/api/keys/${editingKey.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const data = await res.json();
-        setKeys((prev) => prev.map((k) => (k.id === editingKey.id ? { ...k, ...data.key } : k)));
+        await fetchData();
         setEditingKey(null);
+      } else {
+        setEditError(data?.error || "Failed to update key");
       }
     } catch (error) {
       console.log("Error saving key ACL:", error);
+      setEditError("Failed to update key");
     } finally {
       setEditSaving(false);
     }
@@ -906,12 +954,22 @@ export default function APIPageClient() {
 
   const handleCreateKey = async () => {
     if (!newKeyName.trim()) return;
+    const limErr = limitFormError(newKeyLimits);
+    if (limErr) {
+      setNewKeyError(limErr);
+      return;
+    }
+    setNewKeyError("");
 
     try {
       const res = await fetch("/api/keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newKeyName }),
+        body: JSON.stringify({
+          name: newKeyName.trim(),
+          note: newKeyNote.trim() || undefined,
+          ...limitPayloadFromForm(newKeyLimits),
+        }),
       });
       const data = await res.json();
 
@@ -919,10 +977,15 @@ export default function APIPageClient() {
         setCreatedKey(data.key);
         await fetchData();
         setNewKeyName("");
+        setNewKeyNote("");
+        setNewKeyLimits(limitFormFromKey(null));
         setShowAddModal(false);
+      } else {
+        setNewKeyError(data?.error || "Failed to create key");
       }
     } catch (error) {
       console.log("Error creating key:", error);
+      setNewKeyError("Failed to create key");
     }
   };
 
@@ -1018,6 +1081,14 @@ export default function APIPageClient() {
 
   return (
     <div className="flex flex-col gap-8">
+      {settingsError && (
+        <div role="alert" className="flex items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-600 dark:text-red-400">
+          <span>{settingsError}</span>
+          <button type="button" onClick={() => setSettingsError("")} aria-label="Dismiss error" className="text-xs underline">
+            Dismiss
+          </button>
+        </div>
+      )}
       {/* Endpoint Card */}
       <Card>
         <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
@@ -1521,9 +1592,18 @@ export default function APIPageClient() {
                       </button>
                     </div>
                   </div>
+                  {key.note && (
+                    <p className="text-xs text-text-muted mt-0.5 truncate" title={key.note}>{key.note}</p>
+                  )}
                   <p className="text-xs text-text-muted mt-1">
                     Created {new Date(key.createdAt).toLocaleDateString()}
                   </p>
+                  {key.limitStatus && (
+                    <div className="mt-1 space-y-1">
+                      <KeyLimitBadge status={key.limitStatus} />
+                      <KeyLimitMeter status={key.limitStatus} />
+                    </div>
+                  )}
                    {key.isActive === false && (
                     <p className="text-xs text-orange-500 mt-1">Paused</p>
                   )}
@@ -1606,15 +1686,28 @@ export default function APIPageClient() {
         onClose={() => {
           setShowAddModal(false);
           setNewKeyName("");
+          setNewKeyNote("");
+          setNewKeyLimits(limitFormFromKey(null));
+          setNewKeyError("");
         }}
       >
         <div className="flex flex-col gap-4">
           <Input
             label="Key Name"
             value={newKeyName}
+            maxLength={API_KEY_NAME_MAX_LENGTH}
             onChange={(e) => setNewKeyName(e.target.value)}
             placeholder="Production Key"
           />
+          <Input
+            label="Note (optional)"
+            value={newKeyNote}
+            maxLength={API_KEY_NOTE_MAX_LENGTH}
+            onChange={(e) => setNewKeyNote(e.target.value)}
+            placeholder="Who or what uses this key"
+          />
+          <KeyLimitFields value={newKeyLimits} onChange={setNewKeyLimits} idPrefix="create-key" />
+          {newKeyError && <p role="alert" className="text-xs text-red-500">{newKeyError}</p>}
           <div className="flex gap-2">
             <Button onClick={handleCreateKey} fullWidth disabled={!newKeyName.trim()}>
               Create
@@ -1623,6 +1716,9 @@ export default function APIPageClient() {
               onClick={() => {
                 setShowAddModal(false);
                 setNewKeyName("");
+                setNewKeyNote("");
+                setNewKeyLimits(limitFormFromKey(null));
+                setNewKeyError("");
               }}
               variant="ghost"
               fullWidth
@@ -1668,18 +1764,27 @@ export default function APIPageClient() {
         </div>
       </Modal>
 
-      {/* Edit ACL Modal */}
+      {/* Edit API Key Modal (unified access, limits, expiry) */}
       <Modal
         isOpen={!!editingKey}
-        title={`Edit Access: ${editingKey?.name || ""}`}
+        size="lg"
+        title={`Edit Key: ${editingKey?.name || ""}`}
         onClose={() => !editSaving && setEditingKey(null)}
       >
         <div className="flex flex-col gap-5">
-          {/* Name */}
-          <div>
-            <label className="block text-sm font-medium mb-1">Key Name</label>
-            <Input value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="Key name" />
+          {/* Name & Note */}
+          <div className="flex flex-col gap-3">
+            <div>
+              <label className="block text-sm font-medium mb-1">Key Name</label>
+              <Input value={editName} maxLength={API_KEY_NAME_MAX_LENGTH} onChange={(e) => setEditName(e.target.value)} placeholder="Key name" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">Note (optional)</label>
+              <Input value={editNote} maxLength={API_KEY_NOTE_MAX_LENGTH} onChange={(e) => setEditNote(e.target.value)} placeholder="Who or what uses this key" />
+            </div>
           </div>
+
+          <KeyLimitFields value={editLimits} onChange={setEditLimits} idPrefix="edit-key" />
 
           {/* Service Kinds */}
           <div>
@@ -1787,13 +1892,15 @@ export default function APIPageClient() {
             </ul>
           </div>
 
+          {editError && <p role="alert" className="text-xs text-red-500">{editError}</p>}
+
           {/* Actions */}
           <div className="flex gap-3">
             <Button onClick={() => setEditingKey(null)} variant="ghost" fullWidth disabled={editSaving}>
               Cancel
             </Button>
             <Button onClick={handleSaveEditKey} fullWidth disabled={editSaving}>
-              {editSaving ? "Saving..." : "Save ACL"}
+              {editSaving ? "Saving..." : "Save"}
             </Button>
           </div>
         </div>

@@ -12,11 +12,13 @@ import {
   isNousApiKeyAccepted,
 } from "open-sse/services/nous.js";
 import { probeBedrockCredentials } from "open-sse/executors/bedrock.js";
+import { probeDesearchApiKey } from "open-sse/services/desearch.js";
+import { createKimiApiKeyProbe, isKimiApiKeyAccepted } from "open-sse/services/kimi.js";
 import { normalizeProviderId } from "@/lib/providerNormalization";
 import { cleanCookie } from "open-sse/utils/cookie.js";
 import { validateMuseSparkConnection } from "open-sse/executors/muse-spark-web.js";
 import { validateAgentRouterConnection } from "open-sse/executors/agentrouter.js";
-import { deriveValidateUrl } from "open-sse/providers/schema.js";
+import { probeRegistryProvider } from "@/app/api/providers/[id]/test/testUtils";
 import { ANTHROPIC_API_VERSION } from "open-sse/providers/shared.js";
 
 // Probe a webSearch/webFetch provider using its searchConfig/fetchConfig.
@@ -258,6 +260,10 @@ export async function POST(request) {
         return NextResponse.json(await probeBedrockCredentials({ apiKey, providerSpecificData }, fetch));
       }
 
+      if (provider === "desearch") {
+        return NextResponse.json(await probeDesearchApiKey(apiKey));
+      }
+
       // Generic probe for webSearch/webFetch providers (config-driven)
       const webResult = await probeWebProvider(provider, apiKey);
       if (webResult !== null) {
@@ -364,9 +370,17 @@ export async function POST(request) {
           if (!isValid) error = getNousApiKeyValidationError(res.status);
           break;
         }
+        case "kimi": {
+          const probe = createKimiApiKeyProbe(apiKey);
+          const res = await fetch(probe.url, {
+            ...probe.options,
+            signal: AbortSignal.timeout(8000),
+          });
+          isValid = isKimiApiKeyAccepted(res.status);
+          break;
+        }
         case "glm":
         case "glm-cn":
-        case "kimi":
         case "minimax":
         case "minimax-cn":
         case "alicode-intl":
@@ -473,9 +487,11 @@ export async function POST(request) {
         }
 
         case "opencode-go": {
+          // ponytail: session id derived from key hash so validate looks like a normal session; upgrade path = per-request session from executor
+          const sessionId = "validate-" + (await import("node:crypto")).createHash("sha256").update(apiKey).digest("hex").slice(0, 16);
           const res = await fetch("https://opencode.ai/inference/go/openai/v1/chat/completions", {
             method: "POST",
-            headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
+            headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}`, "x-opencode-session": sessionId },
             body: JSON.stringify({
               model: getDefaultModel("opencode-go"),
               messages: [{ role: "user", content: "ping" }],
@@ -669,45 +685,13 @@ export async function POST(request) {
         }
 
         default: {
-          // Generic probe from the registry transport. Registry metadata is the
-          // canonical provider contract; do not require a second legacy config entry.
-          const cfg = PROVIDERS[provider];
-          if (!cfg || !cfg.baseUrl) {
+          // Generic probe from the registry transport, shared with testUtils.js.
+          const probed = await probeRegistryProvider(provider, apiKey);
+          if (!probed) {
             return NextResponse.json({ error: "Provider validation not supported" }, { status: 400 });
           }
-          if (cfg.noAuth) {
-            isValid = true;
-            break;
-          }
-          // Build auth headers based on registry metadata (default: bearer).
-          const headers = { "Content-Type": "application/json", ...(cfg.headers || {}) };
-          // Mirror executors/default.js setAuth: registry auth block wins, Bearer default.
-          if (cfg.auth?.header) {
-            headers[cfg.auth.header] = cfg.auth.scheme === "bearer" ? `Bearer ${apiKey}` : apiKey;
-          } else {
-            headers["Authorization"] = `Bearer ${apiKey}`;
-          }
-          // Prefer an explicit registry validation URL; derive the common path otherwise.
-          const modelsUrl = deriveValidateUrl(cfg);
-          let probeOk = null;
-          try {
-            const probeRes = await fetch(modelsUrl, { headers, signal: AbortSignal.timeout(8000) });
-            if (probeRes.status === 401 || probeRes.status === 403) probeOk = false;
-            else if (probeRes.ok) probeOk = true;
-          } catch { /* fallback to chat */ }
-          if (probeOk !== null) {
-            isValid = probeOk;
-            break;
-          }
-          // Fallback: minimal chat probe
-          const defaultModel = getDefaultModel(provider) || "test";
-          const chatRes = await fetch(cfg.baseUrl, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ model: defaultModel, messages: [{ role: "user", content: "ping" }], max_tokens: 1 }),
-            signal: AbortSignal.timeout(10000),
-          });
-          isValid = chatRes.status !== 401 && chatRes.status !== 403;
+          isValid = probed.valid;
+          if (!isValid && probed.error) error = probed.error;
           break;
         }
       }

@@ -1,13 +1,10 @@
 import { readBoundedJson } from "../utils/boundedBody.js";
 import {
+  authorizeModalityRequest,
   getProviderCredentials,
   markAccountUnavailable,
   clearAccountError,
-  extractApiKey,
-  isValidApiKey,
   isProviderAllowed,
-  isKindAllowed,
-  isTrustedInternalRequest,
 } from "../services/auth.js";
 import {
   isProviderFullyBlocked,
@@ -16,10 +13,11 @@ import {
   recordProviderFailure,
 } from "open-sse/services/accountFallback.js";
 import { getProxyHash } from "@/lib/network/connectionProxy";
-import { getSettings } from "@/lib/localDb";
+import { getCustomModels } from "@/lib/localDb";
 import { getModelInfo } from "../services/model.js";
 import { isModelAllowed } from "../services/allowedModels.js";
-import { handleSystemoneCore } from "open-sse/handlers/systemoneCore.js";
+import { handleSystemoneCore, validateSystemonePayload } from "open-sse/handlers/systemoneCore.js";
+import REGISTRY from "open-sse/providers/registry/index.js";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
@@ -44,28 +42,14 @@ export async function handleSystemone(request) {
 
   log.request("POST", `${url.pathname} | ${modelStr}`);
 
-  // Log API key (masked)
-  const apiKey = extractApiKey(request);
+  const auth = await authorizeModalityRequest(request, { kind: "systemone", kindLabel: "System One requests", allowInternal: true });
+  if (auth.error) return auth.error;
+  const { apiKey, apiKeyInfo, settings } = auth;
+
   if (apiKey) {
     log.debug("AUTH", `API Key: ${log.maskKey(apiKey)}`);
   } else {
     log.debug("AUTH", "No API key provided (local mode)");
-  }
-
-  // Enforce API key if enabled in settings
-  const settings = await getSettings();
-  let apiKeyInfo = null;
-  const trustedInternal = await isTrustedInternalRequest(request);
-  if (!trustedInternal && settings.requireApiKey) {
-    if (!apiKey) {
-      log.warn("AUTH", "Missing API key (requireApiKey=true)");
-      return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key");
-    }
-    apiKeyInfo = await isValidApiKey(apiKey);
-    if (!apiKeyInfo) {
-      log.warn("AUTH", "Invalid API key (requireApiKey=true)");
-      return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Invalid API key");
-    }
   }
 
   if (!modelStr) {
@@ -73,18 +57,9 @@ export async function handleSystemone(request) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing model");
   }
 
-  if (!isKindAllowed(apiKeyInfo, "systemone")) {
-    log.warn("AUTH", "System One kind not allowed for API key");
-    return errorResponse(HTTP_STATUS.FORBIDDEN, "System One requests are not allowed for this API key");
-  }
-
   if (body.state === undefined || body.state === null) {
     log.warn("SYSTEMONE", "Missing state");
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing required field: state");
-  }
-  if (!body.questions || typeof body.questions !== "object" || Array.isArray(body.questions)) {
-    log.warn("SYSTEMONE", "Missing questions");
-    return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing required field: questions");
   }
 
   const modelInfo = await getModelInfo(modelStr);
@@ -94,6 +69,23 @@ export async function handleSystemone(request) {
   }
 
   const { provider, model } = modelInfo;
+
+  let customUpstreamModelId = null;
+  try {
+    const entry = REGISTRY.find((r) => r.id === provider || r.alias === provider);
+    const acceptedAliases = new Set([provider, entry?.id, entry?.alias, entry?.uiAlias, ...(entry?.aliases || [])].filter(Boolean));
+    const customModels = await getCustomModels();
+    const hit = customModels.find(
+      (c) => c && c.type === "systemone" && acceptedAliases.has(c.providerAlias) && c.id === model
+        && typeof c.upstreamModelId === "string" && c.upstreamModelId.trim()
+    );
+    if (hit) customUpstreamModelId = hit.upstreamModelId.trim();
+  } catch {}
+
+  const payloadError = validateSystemonePayload(body, provider, model);
+  if (payloadError) {
+    return errorResponse(HTTP_STATUS.BAD_REQUEST, payloadError);
+  }
 
   if (!(await isProviderAllowed(apiKeyInfo, provider))) {
     log.warn("AUTH", `Provider "${provider}" not allowed for API key`, { provider });
@@ -187,7 +179,7 @@ export async function handleSystemone(request) {
 
     const result = await handleSystemoneCore({
       body,
-      modelInfo: { provider, model },
+      modelInfo: { provider, model, ...(customUpstreamModelId ? { upstreamModelId: customUpstreamModelId } : {}) },
       credentials: refreshedCredentials,
       log,
       onCredentialsRefreshed: async (newCreds) => {

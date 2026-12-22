@@ -1,6 +1,7 @@
 import { compressWithPxpipe, formatPxpipeLog } from "../rtk/pxpipe.js";
 import { detectFormat, getTargetFormat, resolveTransport } from "../services/provider.js";
 import { translateRequest } from "../translator/index.js";
+import { AntigravityInlineDataError } from "../translator/errors.js";
 import { FORMATS } from "../translator/formats.js";
 import { normalizeClaudePassthrough, anchorClaudeCache } from "../translator/formats/claude.js";
 import { COLORS } from "../utils/stream.js";
@@ -15,7 +16,6 @@ import { checkFallbackError } from "../services/accountFallback.js";
 import { classifyError, logGatewayError } from "../utils/errorLog.js";
 import { upstreamResponseHeaders } from "../utils/upstreamHeaders.js";
 import { HTTP_STATUS, TOKEN_SAVER_HEADER, OPENCODE_ROTATION_RETRY_AFTER_MS } from "../config/runtimeConfig.js";
-import { rotateWarpEgress, WARP_EGRESS_ID } from "../services/warpEgress.js";
 import { handleBypassRequest } from "../utils/bypassHandler.js";
 import { trackPendingRequest, appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
 import { getExecutor } from "../executors/index.js";
@@ -38,6 +38,8 @@ import { injectWritingCompatibility } from "../rtk/writingCompatibility.js";
 import { injectSystemPrompt } from "../rtk/systemInject.js";
 import { injectTerminationPrompt, injectToolProtocolPrompt } from "../rtk/terminationPrompt.js";
 import { injectCustomPrompt } from "../rtk/customPrompt.js";
+import { applyReaAllow } from "../translator/concerns/systemPrompt.js";
+import { resolveSessionId } from "../utils/sessionManager.js";
 import { compressMessages, formatRtkLog } from "../rtk/index.js";
 import { compressWithHeadroom, formatHeadroomLog, formatHeadroomSizeLog, isHeadroomPhantomSavings } from "../rtk/headroom.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
@@ -135,7 +137,7 @@ export function stripContinuityFields(body) {
   return body;
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, apiKeyInfo = null, apiKeyName = null, ccFilterNaming, rtkEnabled, clientBodyBytes, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs = 3000, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, plainEnglishEnabled = true, steEnabled = true, actionFirstEnabled = true, customPromptEnabled, customPrompt, pxpipeEnabled = false, pxpipeMinChars = 1000, pxpipeTimeoutMs = 10000, pxpipeTransform = "png", onPxpipeEvent = null, sourceFormatOverride, providerThinking, clientSignal, loopGuardEnabled = true, systemPrompt = null, clientModelId = null, resolveProxyConfig = null, providerOverrides = null }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, apiKeyInfo = null, apiKeyName = null, ccFilterNaming, rtkEnabled, clientBodyBytes, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs = 3000, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, plainEnglishEnabled = true, steEnabled = true, actionFirstEnabled = true, customPromptEnabled, customPrompt, customPromptPairs, reaAllowEnabled, pxpipeEnabled = false, pxpipeMinChars = 1000, pxpipeTimeoutMs = 10000, pxpipeTransform = "png", onPxpipeEvent = null, sourceFormatOverride, providerThinking, clientSignal, loopGuardEnabled = true, systemPrompt = null, clientModelId = null, resolveProxyConfig = null, providerOverrides = null }) {
   const { provider, model, accountCount = 0 } = modelInfo;
   const requestStartTime = Date.now();
 
@@ -276,11 +278,15 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     log?.debug?.("PASSTHROUGH", `${clientTool} → ${provider} | native lossless`);
     translatedBody = { ...body, model: stripThinkingSuffix(upstreamModel) };
     // Normalize newer Cowork/CC beta shapes (adaptive thinking, mid-conversation system) the API rejects
-    if (clientTool === "claude") normalizeClaudePassthrough(translatedBody, stripThinkingSuffix(upstreamModel));
+    if (clientTool === "claude") normalizeClaudePassthrough(translatedBody, stripThinkingSuffix(upstreamModel), provider);
   } else {
-    translatedBody = translateRequest(sourceFormat, targetFormat, upstreamModel, body, upstreamStream, credentials, provider, reqLogger, stripList, connectionId, clientTool);
+    try {
+      translatedBody = translateRequest(sourceFormat, targetFormat, upstreamModel, body, upstreamStream, credentials, provider, reqLogger, stripList, connectionId, clientTool);
+    } catch (error) {
+      if (error instanceof AntigravityInlineDataError) return createErrorResult(HTTP_STATUS.BAD_REQUEST, error.message);
+      throw error;
+    }
     if (!translatedBody) {
-      trackPendingRequest(model, provider, connectionId, false, true);
       return createErrorResult(HTTP_STATUS.BAD_REQUEST, `Failed to translate request for ${sourceFormat} → ${targetFormat}`);
     }
     toolNameMap = translatedBody._toolNameMap;
@@ -365,6 +371,11 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     log?.debug?.("SYSPROMPT", `default injected | ${finalFormat}`);
   }
 
+  // REA allow: strip built-in security-policy paragraphs, then inject REA guidance for every client.
+  if (reaAllowEnabled && applyReaAllow(translatedBody, finalFormat)) {
+    log?.debug?.("REAALLOW", `applied | ${finalFormat}`);
+  }
+
   // Caveman: inject terse-style system prompt
   if (tokenSaverEnabled && cavemanEnabled && cavemanLevel) {
     injectCaveman(translatedBody, finalFormat, cavemanLevel);
@@ -429,9 +440,19 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     }
   }
 
-  // Custom prompt: user-authored instruction, independent of the savers above
-  if (customPromptEnabled && injectCustomPrompt(translatedBody, finalFormat, customPrompt)) {
-    log?.debug?.("CUSTOMPROMPT", `${customPrompt.trim().length}c | ${finalFormat}`);
+  // Custom prompt: keep examples out of the original request, session detection and compression.
+  if (customPromptEnabled) {
+    const pairs = body.previous_response_id || body.conversation ? null : customPromptPairs;
+    const originalInput = translatedBody.input;
+    if (injectCustomPrompt(translatedBody, finalFormat, customPrompt, pairs)) {
+      log?.debug?.("CUSTOMPROMPT", `${customPrompt?.trim().length || 0}c${pairs?.length ? `+${pairs.length}pairs` : ""} | ${finalFormat}`);
+      if (provider === "codex" && pairs?.length && originalInput !== translatedBody.input && !translatedBody.prompt_cache_key) {
+        const sessionSeed = resolveSessionId({ headers: clientRawRequest?.headers, body, connectionId });
+        if (sessionSeed && sessionSeed !== connectionId) {
+          translatedBody.prompt_cache_key = sessionSeed;
+        }
+      }
+    }
   }
 
   // PXPIPE: image bulky context (Claude-format bodies only), last saver before dispatch
@@ -451,18 +472,17 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   if (passthrough && (clientTool === "claude" || targetFormat === FORMATS.CLAUDE)) anchorClaudeCache(translatedBody);
   const executor = getExecutor(provider);
-  trackPendingRequest(model, provider, connectionId, true);
+  const pending = trackPendingRequest(model, provider, connectionId, true);
+  const trackDone = (failed = false) => pending?.finish(failed);
   appendRequestLog({ model, provider, connectionId, status: "PENDING" }).catch(() => { });
 
   const msgCount = translatedBody.messages?.length || translatedBody.input?.length || translatedBody.contents?.length || translatedBody.request?.contents?.length || 0;
   log?.debug?.("REQUEST", `${provider.toUpperCase()} | ${model} | ${msgCount} msgs`);
 
   const streamController = createStreamController({
-    onDisconnect: (reason) => {
-      trackPendingRequest(model, provider, connectionId, false);
-      if (onDisconnect) onDisconnect(reason);
-    },
-    onError: () => trackPendingRequest(model, provider, connectionId, false),
+    onDisconnect,
+    onFinish: trackDone,
+    onActivity: pending?.touch,
     log, provider, model
   });
 
@@ -494,7 +514,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     const error = new Error(`Freebuff has no healthy proxy pool for ${model}; all assigned pools are cooling down after limited-IP errors.`);
     error.status = 503;
     error.poolScoped = { poolId: null, scope: proxyScope, reason: "no_fit_pool" };
-    trackPendingRequest(model, provider, connectionId, false, true);
+    pending?.finish(true);
     return createErrorResult(503, error.message);
   }
 
@@ -505,7 +525,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   ) {
     const error = new Error(`Freebuff requires a configured proxy pool for ${model}; direct egress is disabled to prevent limited-IP rate limits.`);
     error.status = 503;
-    trackPendingRequest(model, provider, connectionId, false, true);
+    pending?.finish(true);
     return createErrorResult(503, error.message);
   }
 
@@ -542,43 +562,6 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // request excludes the benched pool through the fitness store.
   const deferredRotationResult = async (poolScoped, failedPool) => {
     const reason = poolScoped.reason || "egress";
-    if (proxyOptions?.proxyRotationStrategy === "warp") {
-      // The whole egress is replaced, so there is no pool to bench: rotate the
-      // scoped WARP container now and let the client retry on the new address.
-      const rotation = await rotateWarpEgress().catch((error) => {
-        log?.warn?.("PROXY", `${provider.toUpperCase()} | WARP rotation failed: ${error.message}`);
-        return { ok: false, ip: null, reused: false };
-      });
-      const waitMs = rotation.ok
-        ? (rotation.reused ? rotation.retryAfterMs : OPENCODE_ROTATION_RETRY_AFTER_MS)
-        : 60_000;
-      const retryIn = Math.max(1, Math.ceil(waitMs / 1000));
-      const message = rotation.reused
-        ? `OpenCode free tier refused this WARP egress (${reason}); address was rotated recently. Retry in ${retryIn}s.`
-        : rotation.ok
-          ? `OpenCode free tier refused this WARP egress (${reason}); WARP re-registered with address ${rotation.ip}. Retry in ${retryIn}s.`
-          : `OpenCode free tier refused this WARP egress (${reason}); WARP rotation failed. Retry in ${retryIn}s.`;
-      log?.warn?.("PROXY", `${provider.toUpperCase()} | ${reason}: WARP ${rotation.ok ? (rotation.reused ? "cooldown" : `rotated to ${rotation.ip}`) : "rotation failed"}; returning wait error`);
-      return {
-        success: false,
-        status: HTTP_STATUS.SERVICE_UNAVAILABLE,
-        error: message,
-        errorCode: "ROTATION_IN_PROGRESS",
-        rotationPending: {
-          fromPoolId: WARP_EGRESS_ID,
-          toPoolId: WARP_EGRESS_ID,
-          reason,
-          retryAfterMs: waitMs,
-        },
-        response: rotationInProgressResponse({
-          message,
-          retryAfterMs: waitMs,
-          fromPoolId: WARP_EGRESS_ID,
-          toPoolId: WARP_EGRESS_ID,
-          reason,
-        }),
-      };
-    }
     // Abusive-traffic bans are IP-wide; scope the bench to the provider so the
     // next model on the same egress does not rediscover the same ban.
     const benchScope = reason === "ip-limit" ? `${provider}::*` : (poolScoped.scope || proxyScope);
@@ -642,7 +625,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const executeWithPoolFallback = async (attempt = 0) => {
     let result;
     try {
-      result = await executor.execute({ model, body: translatedBody, stream: upstreamStream, credentials, signal: streamController.signal, log, proxyOptions, accountCount });
+      result = await executor.execute({ model, body: translatedBody, stream: upstreamStream, clientRequestedStreaming, credentials, signal: streamController.signal, log, proxyOptions, accountCount, clientTool });
     } catch (error) {
       const errorMaxRetries = Number.isFinite(error?.poolScoped?.maxRetries)
         ? error.poolScoped.maxRetries
@@ -696,7 +679,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     // it before the generic non-ok path can re-parse the 503 body as a new
     // upstream failure (which would drop errorCode and lock the account).
     if (!result.success && result.errorCode === "ROTATION_IN_PROGRESS") {
-      trackPendingRequest(model, provider, connectionId, false, true);
+      pending?.finish(true);
       appendRequestLog({ model, provider, connectionId, status: `FAILED ${HTTP_STATUS.SERVICE_UNAVAILABLE}` }).catch(() => { });
       return result;
     }
@@ -713,7 +696,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     }
     reqLogger.logTargetRequest(providerUrl, providerHeaders, finalBody);
   } catch (error) {
-    trackPendingRequest(model, provider, connectionId, false, true);
+    pending?.finish(true);
     appendRequestLog({ model, provider, connectionId, status: `FAILED ${error.name === "AbortError" ? 499 : HTTP_STATUS.BAD_GATEWAY}` }).catch(() => { });
     saveRequestDetail(buildRequestDetail({
       provider, model, connectionId, apiKey, apiKeyName,
@@ -757,7 +740,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
           try { await onCredentialsRefreshed(newCredentials); } catch (e) { log?.warn?.("TOKEN", `onCredentialsRefreshed failed: ${e.message}`); }
         }
         try {
-          const retryResult = await executor.execute({ model, body: translatedBody, stream: upstreamStream, credentials, signal: streamController.signal, log, proxyOptions, accountCount });
+          const retryResult = await executor.execute({ model, body: translatedBody, stream: upstreamStream, clientRequestedStreaming, credentials, signal: streamController.signal, log, proxyOptions, accountCount, clientTool });
           if (retryResult.response.ok) {
             providerResponse = retryResult.response;
             providerUrl = retryResult.url;
@@ -774,8 +757,9 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // Provider returned error
   if (!providerResponse.ok) {
-    trackPendingRequest(model, provider, connectionId, false, true);
-    const { statusCode, message, resetsAtMs } = parsedNonOk || await parseUpstreamError(providerResponse, executor);
+    const { statusCode, message, resetsAtMs } = parsedNonOk
+      ? (pending?.finish(true), parsedNonOk)
+      : await parseUpstreamError(providerResponse, executor).finally(() => pending?.finish(true));
     appendRequestLog({ model, provider, connectionId, status: `FAILED ${statusCode}` }).catch(() => { });
     saveRequestDetail(buildRequestDetail({
       provider, model, connectionId, apiKey, apiKeyName,
@@ -805,7 +789,7 @@ const { isContentFilter } = checkFallbackError(statusCode, message);
 
   const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, apiKeyInfo, apiKeyName, clientRawRequest, onRequestSuccess, clientModelId, pxpipe: pxpipeSummary };
   const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });
-  const trackDone = () => trackPendingRequest(model, provider, connectionId, false);
+  pending?.touch();
 
   // NVIDIA Kimi: upstream was coerced to non-streaming, convert response back to SSE
   if (shouldCoerceStream && clientRequestedStreaming) {
@@ -835,7 +819,7 @@ const { isContentFilter } = checkFallbackError(statusCode, message);
       log?.warn?.("RETRY", `clinepass returned empty content, retrying once after 2s`);
       await new Promise(r => setTimeout(r, 2000));
       try {
-        const retry = await executor.execute({ model, body: translatedBody, stream: false, credentials, signal: streamController.signal, log, proxyOptions });
+        const retry = await executor.execute({ model, body: translatedBody, stream: false, credentials, signal: streamController.signal, log, proxyOptions, clientTool });
         if (retry?.response?.ok) {
           providerResponse = retry.response;
           result = await handleNonStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat || targetFormat, reqLogger, toolNameMap, trackDone, appendLog });
@@ -851,7 +835,18 @@ const { isContentFilter } = checkFallbackError(statusCode, message);
 
   // Streaming response
   const { onStreamComplete, streamDetailId } = buildOnStreamComplete({ ...sharedCtx });
-  return handleStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat || targetFormat, userAgent, reqLogger, toolNameMap, streamController, onStreamComplete, streamDetailId, pxpipe: pxpipeSummary, credentials });
+  try {
+    const streamResult = await handleStreamingResponse({
+      ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat || targetFormat,
+      userAgent, reqLogger, toolNameMap, streamController, onStreamComplete, onTerminal: trackDone,
+      streamDetailId, pxpipe: pxpipeSummary, credentials,
+    });
+    if (!streamResult?.success) pending?.finish(true);
+    return streamResult;
+  } catch (error) {
+    pending?.finish(true);
+    throw error;
+  }
 }
 
 export function isTokenExpiringSoon(expiresAt, bufferMs = 5 * 60 * 1000) {

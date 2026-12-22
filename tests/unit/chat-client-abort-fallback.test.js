@@ -52,6 +52,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/sse/services/auth.js", () => ({
+  authorizeModalityRequest: vi.fn(async (_req, { settings, apiKey } = {}) => ({ apiKey: apiKey ?? null, apiKeyInfo: null, settings: settings || await mocks.getSettings(), trustedInternal: false })),
   extractApiKey: mocks.extractApiKey,
   isValidApiKey: mocks.isValidApiKey,
   isProviderAllowed: mocks.isProviderAllowed,
@@ -61,8 +62,10 @@ vi.mock("@/sse/services/auth.js", () => ({
   getProviderCredentials: mocks.getProviderCredentials,
   markAccountUnavailable: mocks.markAccountUnavailable,
   clearAccountError: mocks.clearAccountError,
+  checkKeyLimits: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("../../src/sse/services/auth.js", () => ({
+  authorizeModalityRequest: vi.fn(async (_req, { settings, apiKey } = {}) => ({ apiKey: apiKey ?? null, apiKeyInfo: null, settings: settings || await mocks.getSettings(), trustedInternal: false })),
   extractApiKey: mocks.extractApiKey,
   isValidApiKey: mocks.isValidApiKey,
   isProviderAllowed: mocks.isProviderAllowed,
@@ -72,6 +75,7 @@ vi.mock("../../src/sse/services/auth.js", () => ({
   getProviderCredentials: mocks.getProviderCredentials,
   markAccountUnavailable: mocks.markAccountUnavailable,
   clearAccountError: mocks.clearAccountError,
+  checkKeyLimits: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock("@/sse/services/allowedModels.js", () => ({ isModelAllowed: mocks.isModelAllowed }));

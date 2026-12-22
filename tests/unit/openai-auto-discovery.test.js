@@ -78,18 +78,19 @@ describe("automatic OpenAI catalogs", () => {
   });
   it("uses a future model's discovered Lite transport before the first inference", async () => {
     await setup();
+    const model = "future-codex";
     const proxy = await import("../../open-sse/utils/proxyFetch.js");
     vi.spyOn(proxy, "proxyAwareFetch").mockImplementation(async (url, options) => {
-      if (String(url).includes("/codex/models")) return Response.json(catalog);
+      if (String(url).includes("/codex/models")) return Response.json({ models: [{ ...catalog.models[0], slug: model }] });
       expect(options.headers["x-openai-internal-codex-responses-lite"]).toBe("true");
       const body = JSON.parse(options.body);
-      expect(body.model).toBe("gpt-6.2-sol");
+      expect(body.model).toBe(model);
       expect(body.reasoning.effort).toBe("ultra");
       expect(body.tools).toBeNull();
       return new Response('event: response.completed\ndata: {"type":"response.completed"}\n\n', { headers: { "Content-Type": "text/event-stream" } });
     });
     const { CodexExecutor } = await import("../../open-sse/executors/codex.js");
-    const result = await new CodexExecutor().execute({ model: "gpt-6.2-sol", body: { model: "gpt-6.2-sol", input: "hello", reasoning: { effort: "ultra" } },
+    const result = await new CodexExecutor().execute({ model, body: { model, input: "hello", reasoning: { effort: "ultra" } },
       stream: true, credentials: { connectionId: "account-1", accessToken: "oauth-test" } });
     expect(result.response.status).toBe(200);
     expect(proxy.proxyAwareFetch).toHaveBeenCalledTimes(2);
