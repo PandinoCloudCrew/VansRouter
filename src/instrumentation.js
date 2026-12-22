@@ -22,6 +22,11 @@ export async function register() {
 
     const { startModelCatalogSync } = await import("@/lib/modelCatalog/sync");
     startModelCatalogSync();
+
+    if (!["phase-production-build", "phase-export", "phase-static"].includes(process.env.NEXT_PHASE)) {
+      const { startCodexAutoReset } = await import("@/shared/services/codexAutoReset.js");
+      startCodexAutoReset();
+    }
   }
 
   // Skip in development: `next dev` bundles instrumentation with webpack and

@@ -2,6 +2,8 @@
  * Codex (OpenAI) usage handler
  */
 
+import { FETCH_CONNECT_TIMEOUT_MS } from "../../config/runtimeConfig.js";
+import { CODEX_WEEK_SECONDS, CODEX_SESSION_SECONDS } from "../../config/appConstants.js";
 import { proxyAwareFetch } from "../../utils/proxyFetch.js";
 import { U, parseResetTime, toFiniteNumber } from "./shared.js";
 
@@ -21,8 +23,10 @@ function toIsoDate(value) {
   return Number.isFinite(time) ? date.toISOString() : null;
 }
 
-function getCodexAccountId(providerSpecificData) {
-  return providerSpecificData?.workspaceId || providerSpecificData?.accountId || providerSpecificData?.chatgptAccountId || null;
+export function getCodexAccountId(providerSpecificData) {
+  // Match the account selected by the Codex executor.
+  const id = providerSpecificData?.workspaceId || providerSpecificData?.chatgptAccountId || providerSpecificData?.accountId;
+  return typeof id === "string" && id.trim() ? id : null;
 }
 
 function getCodexRateLimitBody(snapshot) {
@@ -33,9 +37,11 @@ function getCodexRateLimitBody(snapshot) {
 }
 
 function formatCodexWindow(window) {
-  const used = Math.max(0, Math.min(100, toFiniteNumber(window?.used_percent ?? window?.percent_used, 0)));
+  const percent = toFiniteNumber(window?.used_percent ?? window?.percent_used, null);
+  const used = Math.max(0, Math.min(100, percent ?? 0));
   return {
     used,
+    windowSeconds: percent !== null && percent >= 0 && percent <= 100 ? window.limit_window_seconds : null,
     total: 100,
     remaining: Math.max(0, 100 - used),
     resetAt: parseResetTime(window?.reset_at ?? window?.resets_at ?? window?.resetAt ?? null),
@@ -49,18 +55,13 @@ function appendCodexQuotaWindows(quotas, prefix, snapshot) {
 
   const primary = rateLimit.primary_window || rateLimit.primary || snapshot.primary_window || snapshot.primary;
   const secondary = rateLimit.secondary_window || rateLimit.secondary || snapshot.secondary_window || snapshot.secondary;
-  let added = false;
-
-  if (primary) {
-    quotas[prefix ? `${prefix}_session` : "session"] = formatCodexWindow(primary);
-    added = true;
+  for (const [window, fallback] of [[primary, "session"], [secondary, "weekly"]]) {
+    if (!window) continue;
+    const key = window.limit_window_seconds === CODEX_WEEK_SECONDS ? "weekly"
+      : window.limit_window_seconds === CODEX_SESSION_SECONDS ? "session" : fallback;
+    quotas[prefix ? `${prefix}_${key}` : key] = formatCodexWindow(window);
   }
-  if (secondary) {
-    quotas[prefix ? `${prefix}_weekly` : "weekly"] = formatCodexWindow(secondary);
-    added = true;
-  }
-
-  return added;
+  return Boolean(primary || secondary);
 }
 
 function getCodexReviewRateLimit(data) {
@@ -97,13 +98,17 @@ function getCodexSparkRateLimit(data) {
   }) || null;
 }
 
-export async function getCodexUsage(accessToken, proxyOptions = null) {
+export async function getCodexUsage(accessToken, proxyOptions = null, providerSpecificData = null) {
+  const accountId = getCodexAccountId(providerSpecificData);
   try {
     const response = await proxyAwareFetch(CODEX_CONFIG.usageUrl, {
       method: "GET",
+      cache: "no-store",
+      signal: AbortSignal.timeout(FETCH_CONNECT_TIMEOUT_MS),
       headers: {
         "Authorization": `Bearer ${accessToken}`,
         "Accept": "application/json",
+        ...(accountId && { "ChatGPT-Account-ID": accountId }),
       },
     }, proxyOptions);
 
@@ -112,6 +117,9 @@ export async function getCodexUsage(accessToken, proxyOptions = null) {
     }
 
     const data = await response.json();
+    if (accountId && data.account_id && data.account_id !== accountId) {
+      return { accountMatches: false, creditBalance: null, message: "Codex workspace mismatch." };
+    }
     const normalRateLimit = data.rate_limit || data.rate_limits || data.rate_limits_by_limit_id?.codex || {};
     const reviewRateLimit = getCodexReviewRateLimit(data);
     const sparkRateLimit = getCodexSparkRateLimit(data);
@@ -127,7 +135,12 @@ export async function getCodexUsage(accessToken, proxyOptions = null) {
       limitReached: getCodexRateLimitBody(normalRateLimit)?.limit_reached || false,
       reviewLimitReached: getCodexRateLimitBody(reviewRateLimit)?.limit_reached || false,
       sparkLimitReached: getCodexRateLimitBody(sparkRateLimit)?.limit_reached || false,
-      resetCredits: { availableCount: availableResetCredits },
+      accountMatches: Boolean(accountId && data.account_id === accountId),
+      creditBalance: data.credits?.unlimited === true ? "unlimited" : toFiniteNumber(data.credits?.balance, null),
+      resetCredits: {
+        availableCount: availableResetCredits,
+        applicableCount: data.rate_limit_reset_credits?.applicable_available_count,
+      },
       quotas,
     };
   } catch (error) {
@@ -151,6 +164,8 @@ export async function getCodexRateLimitResetCredits(accessToken, proxyOptions = 
 
   const response = await proxyAwareFetch(CODEX_CONFIG.resetCreditsUrl, {
     method: "GET",
+    cache: "no-store",
+    signal: AbortSignal.timeout(FETCH_CONNECT_TIMEOUT_MS),
     headers,
   }, proxyOptions);
 
@@ -169,10 +184,18 @@ export async function getCodexRateLimitResetCredits(accessToken, proxyOptions = 
     throw new Error(message);
   }
 
+  if (accountId && data?.account_id && data.account_id !== accountId) {
+    throw new Error("Codex reset credit workspace mismatch.");
+  }
   const credits = Array.isArray(data?.credits) ? data.credits : [];
   return {
     availableCount: Math.max(0, toFiniteNumber(data?.available_count ?? data?.availableCount, 0)),
     credits: credits.map((credit) => ({
+      id: credit?.id,
+      resetType: credit?.reset_type,
+      supported: credit?.is_supported_by_plan,
+      redeemStartedAt: credit?.redeem_started_at,
+      redeemedAt: credit?.redeemed_at,
       status: String(credit?.status || "unknown"),
       grantedAt: toIsoDate(credit?.granted_at ?? credit?.grantedAt),
       expiresAt: toIsoDate(credit?.expires_at ?? credit?.expiresAt),
@@ -181,7 +204,7 @@ export async function getCodexRateLimitResetCredits(accessToken, proxyOptions = 
 }
 
 // Consume one Codex rate-limit reset credit (irreversible, spends 1 credit)
-export async function consumeCodexRateLimitResetCredit(accessToken, redeemRequestId, proxyOptions = null) {
+export async function consumeCodexRateLimitResetCredit(accessToken, redeemRequestId, proxyOptions = null, providerSpecificData = null) {
   if (!accessToken) {
     throw new Error("No Codex access token available. Please re-authorize the connection.");
   }
@@ -189,18 +212,23 @@ export async function consumeCodexRateLimitResetCredit(accessToken, redeemReques
     throw new Error("A redeem request id is required to consume a Codex reset credit.");
   }
 
+  const accountId = getCodexAccountId(providerSpecificData);
   let response;
   let data = null;
   try {
     response = await proxyAwareFetch(CODEX_CONFIG.resetCreditsConsumeUrl, {
       method: "POST",
+      signal: AbortSignal.timeout(FETCH_CONNECT_TIMEOUT_MS),
+      strictTls: true,
+      redirect: "error",
       headers: {
         "Authorization": `Bearer ${accessToken}`,
         "Accept": "application/json",
         "Content-Type": "application/json",
+        ...(accountId && { "ChatGPT-Account-ID": accountId }),
       },
       body: JSON.stringify({ redeem_request_id: redeemRequestId }),
-    }, proxyOptions);
+    }, { ...proxyOptions, strictProxy: true });
 
     const text = await response.text();
     data = text ? JSON.parse(text) : null;

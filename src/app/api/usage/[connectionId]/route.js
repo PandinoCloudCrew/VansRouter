@@ -153,7 +153,8 @@ export async function GET(request, { params }) {
     const isApikeyEligible =
       isApikeyAuth && USAGE_APIKEY_PROVIDERS.includes(connection.provider);
 
-    if (!isOAuth && !isApikeyEligible) {
+    const isCodexToken = connection.provider === "codex" && connection.authType === "access_token";
+    if (!isOAuth && !isApikeyEligible && !isCodexToken) {
       return Response.json({ message: "Usage not available for this connection" });
     }
 

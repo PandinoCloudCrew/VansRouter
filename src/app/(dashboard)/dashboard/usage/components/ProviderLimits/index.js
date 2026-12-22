@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import ProviderIcon from "@/shared/components/ProviderIcon";
+import CodexBalance from "./CodexBalance";
 import QuotaTable from "./QuotaTable";
 import Toggle from "@/shared/components/Toggle";
 import Tooltip from "@/shared/components/Tooltip";
@@ -1444,6 +1445,16 @@ export default function ProviderLimits() {
                   />
                 )}
               </div>
+              {isCodex && (
+                <CodexBalance
+                  connection={conn}
+                  balance={error ? null : quota?.raw?.creditBalance}
+                  disabled={rowBusy}
+                  onChange={(codexAutoReset) => setConnections((prev) => prev.map((item) =>
+                    item.id === conn.id ? { ...item, codexAutoReset } : item
+                  ))}
+                />
+              )}
             </Card>
           );
         })}

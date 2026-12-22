@@ -1,3 +1,4 @@
+import { getCodexAccountId } from "open-sse/services/usage/codex.js";
 import { NextResponse } from "next/server";
 import { getProviderConnections } from "@/lib/localDb";
 import { backfillCodexEmails } from "@/lib/oauth/providers";
@@ -32,6 +33,10 @@ function maskName(name) {
 function sanitize(c) {
   const safe = {};
   for (const f of SAFE_FIELDS) if (c[f] !== undefined) safe[f] = c[f];
+  if (c.provider === "codex") {
+    safe.codexWorkspace = getCodexAccountId(c.providerSpecificData);
+    safe.codexAutoReset = Boolean(safe.codexWorkspace && c.codexAutoResetAccount === safe.codexWorkspace);
+  }
   if (safe.name) safe.name = maskName(safe.name);
   if (c.providerSpecificData) {
     const psd = {};
@@ -45,7 +50,7 @@ function sanitize(c) {
 
 function isUsageEligible(connection) {
   return USAGE_SUPPORTED_PROVIDERS.includes(connection.provider) && (
-    connection.authType === "oauth" || USAGE_APIKEY_PROVIDERS.includes(connection.provider)
+    connection.authType === "oauth" || (connection.provider === "codex" && connection.authType === "access_token") || USAGE_APIKEY_PROVIDERS.includes(connection.provider)
   );
 }
 

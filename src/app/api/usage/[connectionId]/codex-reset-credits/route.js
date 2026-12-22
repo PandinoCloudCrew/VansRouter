@@ -2,8 +2,10 @@
 import "open-sse/index.js";
 
 import { getProviderConnectionById, updateProviderConnection } from "@/lib/localDb";
-import { consumeCodexRateLimitResetCredit, getCodexRateLimitResetCredits } from "open-sse/services/usage.js";
-import { buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
+import { getCodexRateLimitResetCredits } from "open-sse/services/usage.js";
+import { getAdapter } from "@/lib/db/driver.js";
+import { getCodexAccountId } from "open-sse/services/usage/codex.js";
+import { redeemCodex } from "@/shared/services/codexAutoReset.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { refreshAndUpdateCredentials } from "../route.js";
 
@@ -46,13 +48,6 @@ function getResponseForConsumeResult(result, redeemRequestId) {
     windows_reset: result.windowsReset,
     message: result.message || "Codex reset credit consume returned an unexpected response.",
   }, { status: result.status >= 400 && result.status < 500 ? result.status : 502 });
-}
-
-async function clearLocalRateLimitLocks(connection) {
-  await updateProviderConnection(connection.id, {
-    testStatus: "active",
-    ...buildClearModelLocksUpdate(connection),
-  });
 }
 
 async function getCodexConnection(connectionId) {
@@ -141,32 +136,32 @@ export async function POST(request, { params }) {
       connection = refreshed.connection;
     }
 
-    // Server-generated redeem id prevents client-controlled replay
-    const redeemRequestId = crypto.randomUUID();
-    let consumeResult = await consumeCodexRateLimitResetCredit(connection.accessToken, redeemRequestId, proxyOptions);
-
-    if (isOAuth && isAuthExpiredResult(consumeResult) && connection.refreshToken) {
-      try {
-        const retryResult = await refreshAndUpdateCredentials(connection, true, proxyOptions);
-        connection = retryResult.connection;
-        consumeResult = await consumeCodexRateLimitResetCredit(connection.accessToken, redeemRequestId, proxyOptions);
-      } catch (retryError) {
-        console.warn(`[Codex Reset Credits] force refresh failed: ${retryError.message}`);
-      }
-    }
-
-    if (consumeResult.ok) {
-      try {
-        await clearLocalRateLimitLocks(connection);
-      } catch (error) {
-        console.warn(`[Codex Reset Credits] failed to clear local locks: ${error.message}`);
-      }
-    }
-
-    return getResponseForConsumeResult(consumeResult, redeemRequestId);
+    const result = await redeemCodex(connection, proxyOptions);
+    return getResponseForConsumeResult(result, result.redeemRequestId);
   } catch (error) {
     const provider = connection?.provider ?? "unknown";
     console.warn(`[Codex Reset Credits] ${provider}: ${error.message}`);
     return Response.json({ error: error.message }, { status: 500 });
   }
+}
+
+export async function PATCH(request, { params }) {
+  const body = await request.json().catch(() => null);
+  if (typeof body?.enabled !== "boolean") return Response.json({ error: "Expected boolean enabled" }, { status: 400 });
+  const { connectionId } = await params;
+  const connection = await getProviderConnectionById(connectionId);
+  if (connection?.provider !== "codex") return Response.json({ error: "Codex connection not found" }, { status: 404 });
+  const account = getCodexAccountId(connection.providerSpecificData);
+  if (body.enabled && (!connection.isActive || !account || !["oauth", "access_token"].includes(connection.authType))) {
+    return Response.json({ error: "An active Codex workspace is required." }, { status: 400 });
+  }
+  if (body.enabled && body.workspace !== account) {
+    return Response.json({ error: "Workspace changed. Refresh the tracker before enabling resets." }, { status: 409 });
+  }
+  if (body.enabled && (await getAdapter()).driver === "sql.js") {
+    return Response.json({ error: "Automatic resets require native SQLite for durable redemption tracking." }, { status: 409 });
+  }
+  const updated = await updateProviderConnection(connectionId, { codexAutoResetAccount: body.enabled ? account : null });
+  if (!updated) return Response.json({ error: "Connection not found" }, { status: 404 });
+  return Response.json({ enabled: body.enabled });
 }

@@ -16,6 +16,8 @@ export const GEMINI_CLI_VERSION = PROVIDERS["gemini-cli"]?.cliVersion;
 export const GEMINI_CLI_API_CLIENT = PROVIDERS["gemini-cli"]?.apiClient;
 
 // === Codex CLI === derived from registry codex.transport
+export const CODEX_SESSION_SECONDS = 5 * 60 * 60;
+export const CODEX_WEEK_SECONDS = 7 * 24 * 60 * 60;
 export const CODEX_CLI_VERSION = PROVIDERS["codex"]?.cliVersion;
 
 // Map Node arch to Gemini CLI arch string (x64/x86/arm64/...)

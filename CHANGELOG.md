@@ -1,3 +1,8 @@
+# Unreleased
+
+- Quota Tracker shows Codex account balances separately from reset credits and recognizes weekly limits in either quota window.
+- Added opt-in automatic Codex resets for expiring credits and exhausted weekly quotas, with a 24-hour natural refill exception. Routing is unchanged.
+
 # v0.93.0 (2026-12-20)
 
 Syncs upstream `decolua/9router` `v0.5.119..v0.6.3` in audited waves while preserving VansRouter customizations (multi-connection custom nodes, ACL, ZCode, Ponytail/Caveman/pxpipe, branding, and `allowRemoteNoApiKey`), reverts OpenCode Free WARP egress rotation, hardens auth/SSRF/OAuth boundaries, fixes `node:sqlite` fallback for volume migration, and moves CVE overrides to `pnpm.overrides`.

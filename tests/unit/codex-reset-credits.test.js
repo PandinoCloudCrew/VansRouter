@@ -15,6 +15,8 @@ vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
 }));
 
 vi.mock("open-sse/index.js", () => ({}));
+vi.mock("@/lib/db/index.js", async () => import("@/lib/localDb"));
+vi.mock("@/lib/db/driver.js", () => ({ getAdapter: async () => ({ get: () => undefined, run: () => ({ changes: 1 }) }) }));
 
 vi.mock("@/lib/localDb", () => ({
   getProviderConnectionById: mocks.getProviderConnectionById,
@@ -206,6 +208,7 @@ describe("Codex reset credits", () => {
       "token",
       expect.any(String),
       expect.objectContaining({ strictProxy: false }),
+      {},
     );
     expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
   });
